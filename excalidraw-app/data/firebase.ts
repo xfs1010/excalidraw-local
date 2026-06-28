@@ -32,14 +32,26 @@ import type {
 
 import { FILE_CACHE_MAX_AGE_SEC } from "../app_constants";
 
+import {
+  isLocalStorageBackendEnabled,
+  isLocalRoomConflictError,
+  loadLocalFile,
+  loadLocalRoomScene,
+  saveLocalFile,
+  saveLocalRoomScene,
+} from "./remoteStorage";
+
 import { getSyncableElements } from ".";
 
 import type { SyncableExcalidrawElement } from ".";
+import type { LocalStoredScene } from "./remoteStorage";
 import type Portal from "../collab/Portal";
 import type { Socket } from "socket.io-client";
 
 // private
 // -----------------------------------------------------------------------------
+
+const LOCAL_ROOM_SAVE_ATTEMPTS = 3;
 
 let FIREBASE_CONFIG: Record<string, any>;
 try {
@@ -90,6 +102,21 @@ type FirebaseStoredScene = {
   ciphertext: Bytes;
 };
 
+type StoredScene = FirebaseStoredScene | LocalStoredScene;
+
+type SaveFilesParams = {
+  prefix: string;
+  files: { id: FileId; buffer: Uint8Array }[];
+};
+
+const bytesToUint8Array = (bytes: Bytes | number[]) => {
+  if (Array.isArray(bytes)) {
+    return new Uint8Array(bytes) as Uint8Array<ArrayBuffer>;
+  }
+
+  return bytes.toUint8Array() as Uint8Array<ArrayBuffer>;
+};
+
 const encryptElements = async (
   key: string,
   elements: readonly ExcalidrawElement[],
@@ -102,11 +129,11 @@ const encryptElements = async (
 };
 
 const decryptElements = async (
-  data: FirebaseStoredScene,
+  data: StoredScene,
   roomKey: string,
 ): Promise<readonly ExcalidrawElement[]> => {
-  const ciphertext = data.ciphertext.toUint8Array() as Uint8Array<ArrayBuffer>;
-  const iv = data.iv.toUint8Array() as Uint8Array<ArrayBuffer>;
+  const ciphertext = bytesToUint8Array(data.ciphertext);
+  const iv = bytesToUint8Array(data.iv);
 
   const decrypted = await decryptData(iv, ciphertext, roomKey);
   const decodedData = new TextDecoder("utf-8").decode(
@@ -145,10 +172,11 @@ export const isSavedToFirebase = (
 export const saveFilesToFirebase = async ({
   prefix,
   files,
-}: {
-  prefix: string;
-  files: { id: FileId; buffer: Uint8Array }[];
-}) => {
+}: SaveFilesParams) => {
+  if (isLocalStorageBackendEnabled()) {
+    return saveFilesToLocalStorage({ prefix, files });
+  }
+
   const storage = await loadFirebaseStorage();
 
   const erroredFiles: FileId[] = [];
@@ -161,6 +189,24 @@ export const saveFilesToFirebase = async ({
         await uploadBytes(storageRef, buffer, {
           cacheControl: `public, max-age=${FILE_CACHE_MAX_AGE_SEC}`,
         });
+        savedFiles.push(id);
+      } catch (error: any) {
+        erroredFiles.push(id);
+      }
+    }),
+  );
+
+  return { savedFiles, erroredFiles };
+};
+
+const saveFilesToLocalStorage = async ({ prefix, files }: SaveFilesParams) => {
+  const erroredFiles: FileId[] = [];
+  const savedFiles: FileId[] = [];
+
+  await Promise.all(
+    files.map(async ({ id, buffer }) => {
+      try {
+        await saveLocalFile(prefix, id, buffer);
         savedFiles.push(id);
       } catch (error: any) {
         erroredFiles.push(id);
@@ -184,11 +230,91 @@ const createFirebaseSceneDocument = async (
   } as FirebaseStoredScene;
 };
 
+const createLocalSceneDocument = async (
+  elements: readonly SyncableExcalidrawElement[],
+  roomKey: string,
+): Promise<LocalStoredScene> => {
+  const sceneVersion = getSceneVersion(elements);
+  const { ciphertext, iv } = await encryptElements(roomKey, elements);
+
+  return {
+    sceneVersion,
+    ciphertext: Array.from(new Uint8Array(ciphertext)),
+    iv: Array.from(iv),
+  };
+};
+
+const saveToLocalStorageBackend = async (
+  portal: Portal,
+  elements: readonly SyncableExcalidrawElement[],
+  appState: AppState,
+) => {
+  const { roomId, roomKey, socket } = portal;
+  if (!roomId || !roomKey || !socket || isSavedToFirebase(portal, elements)) {
+    return null;
+  }
+
+  for (let attempt = 0; attempt < LOCAL_ROOM_SAVE_ATTEMPTS; attempt++) {
+    const prevSnapshot = await loadLocalRoomScene(roomId);
+    let storedScene: LocalStoredScene;
+
+    if (!prevSnapshot) {
+      storedScene = await createLocalSceneDocument(elements, roomKey);
+    } else {
+      const prevStoredElements = getSyncableElements(
+        restoreElements(
+          await decryptElements(prevSnapshot.storedScene, roomKey),
+          null,
+        ),
+      );
+      const reconciledElements = getSyncableElements(
+        reconcileElements(
+          elements,
+          prevStoredElements as OrderedExcalidrawElement[] as RemoteExcalidrawElement[],
+          appState,
+        ),
+      );
+
+      storedScene = await createLocalSceneDocument(reconciledElements, roomKey);
+    }
+
+    try {
+      await saveLocalRoomScene(
+        roomId,
+        storedScene,
+        prevSnapshot?.revision ?? null,
+      );
+    } catch (error: any) {
+      if (
+        isLocalRoomConflictError(error) &&
+        attempt < LOCAL_ROOM_SAVE_ATTEMPTS - 1
+      ) {
+        continue;
+      }
+      throw error;
+    }
+
+    const storedElements = getSyncableElements(
+      restoreElements(await decryptElements(storedScene, roomKey), null),
+    );
+
+    FirebaseSceneVersionCache.set(socket, storedElements);
+
+    return toBrandedType<RemoteExcalidrawElement[]>(storedElements);
+  }
+
+  throw new Error("Could not save local room scene after concurrent updates.");
+};
+
 export const saveToFirebase = async (
   portal: Portal,
   elements: readonly SyncableExcalidrawElement[],
   appState: AppState,
 ) => {
+  if (isLocalStorageBackendEnabled()) {
+    return saveToLocalStorageBackend(portal, elements, appState);
+  }
+
   const { roomId, roomKey, socket } = portal;
   if (
     // bail if no room exists as there's nothing we can do at this point
@@ -246,11 +372,42 @@ export const saveToFirebase = async (
   return toBrandedType<RemoteExcalidrawElement[]>(storedElements);
 };
 
+const loadFromLocalStorageBackend = async (
+  roomId: string,
+  roomKey: string,
+  socket: Socket | null,
+): Promise<readonly SyncableExcalidrawElement[] | null> => {
+  const snapshot = await loadLocalRoomScene(roomId);
+  if (!snapshot) {
+    return null;
+  }
+
+  const elements = getSyncableElements(
+    restoreElements(
+      await decryptElements(snapshot.storedScene, roomKey),
+      null,
+      {
+        deleteInvisibleElements: true,
+      },
+    ),
+  );
+
+  if (socket) {
+    FirebaseSceneVersionCache.set(socket, elements);
+  }
+
+  return elements;
+};
+
 export const loadFromFirebase = async (
   roomId: string,
   roomKey: string,
   socket: Socket | null,
 ): Promise<readonly SyncableExcalidrawElement[] | null> => {
+  if (isLocalStorageBackendEnabled()) {
+    return loadFromLocalStorageBackend(roomId, roomKey, socket);
+  }
+
   const firestore = _getFirestore();
   const docRef = doc(firestore, "scenes", roomId);
   const docSnap = await getDoc(docRef);
@@ -271,11 +428,58 @@ export const loadFromFirebase = async (
   return elements;
 };
 
+const loadFilesFromLocalStorage = async (
+  prefix: string,
+  decryptionKey: string,
+  filesIds: readonly FileId[],
+) => {
+  const loadedFiles: BinaryFileData[] = [];
+  const erroredFiles = new Map<FileId, true>();
+
+  await Promise.all(
+    [...new Set(filesIds)].map(async (id) => {
+      try {
+        const buffer = await loadLocalFile(prefix, id);
+        if (!buffer) {
+          erroredFiles.set(id, true);
+          return;
+        }
+
+        const { data, metadata } = await decompressData<BinaryFileMetadata>(
+          buffer,
+          {
+            decryptionKey,
+          },
+        );
+
+        const dataURL = new TextDecoder().decode(data) as DataURL;
+
+        loadedFiles.push({
+          mimeType: metadata.mimeType || MIME_TYPES.binary,
+          id,
+          dataURL,
+          created: metadata?.created || Date.now(),
+          lastRetrieved: metadata?.created || Date.now(),
+        });
+      } catch (error: any) {
+        erroredFiles.set(id, true);
+        console.error(error);
+      }
+    }),
+  );
+
+  return { loadedFiles, erroredFiles };
+};
+
 export const loadFilesFromFirebase = async (
   prefix: string,
   decryptionKey: string,
   filesIds: readonly FileId[],
 ) => {
+  if (isLocalStorageBackendEnabled()) {
+    return loadFilesFromLocalStorage(prefix, decryptionKey, filesIds);
+  }
+
   const loadedFiles: BinaryFileData[] = [];
   const erroredFiles = new Map<FileId, true>();
 

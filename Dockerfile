@@ -3,13 +3,22 @@ FROM --platform=${BUILDPLATFORM} node:24@sha256:8530f76a96d88820d288761f022e3189
 WORKDIR /opt/node_app
 
 ARG TARGETARCH
+ARG NPM_CONFIG_REGISTRY=https://registry.npmmirror.com
 
 COPY . .
 
 # do not ignore optional dependencies:
 # Error: Cannot find module @rollup/rollup-linux-x64-gnu
 RUN --mount=type=cache,target=/root/.cache/yarn \
-    npm_config_target_arch=${TARGETARCH} yarn --frozen-lockfile --network-timeout 600000
+    npm config set registry "${NPM_CONFIG_REGISTRY}" && \
+    yarn config set registry "${NPM_CONFIG_REGISTRY}" && \
+    sed -i \
+      -e "s#https://registry.yarnpkg.com#${NPM_CONFIG_REGISTRY}#g" \
+      -e "s#https://registry.npmjs.org#${NPM_CONFIG_REGISTRY}#g" \
+      yarn.lock && \
+    npm_config_registry=${NPM_CONFIG_REGISTRY} \
+    npm_config_target_arch=${TARGETARCH} \
+    yarn --frozen-lockfile --registry "${NPM_CONFIG_REGISTRY}" --network-timeout 120000
 
 ARG NODE_ENV=production
 ARG VITE_APP_LOCAL_STORAGE_BACKEND_URL

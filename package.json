@@ -5,7 +5,8 @@
   "workspaces": [
     "excalidraw-app",
     "packages/*",
-    "examples/*"
+    "examples/*",
+    "services/*"
   ],
   "devDependencies": {
     "@babel/preset-env": "7.26.9",
@@ -63,11 +64,17 @@
     "build": "yarn --cwd ./excalidraw-app build",
     "build:preview": "yarn --cwd ./excalidraw-app build:preview",
     "start": "yarn --cwd ./excalidraw-app start",
+    "start:local-store": "node ./services/local-store/server.mjs",
     "start:production": "yarn --cwd ./excalidraw-app start:production",
     "start:example": "yarn build:packages && yarn --cwd ./examples/with-script-in-browser start",
     "test:all": "yarn test:typecheck && yarn test:code && yarn test:other && yarn test:app --watch=false",
     "test:app": "vitest",
     "test:code": "eslint --max-warnings=0 --ext .js,.ts,.tsx .",
+    "test:local-canvas": "node --test ./excalidraw-app/tests/local-canvas-active-source.node-test.mjs",
+    "test:local-stack-config": "node --test ./excalidraw-app/tests/local-stack-config.node-test.mjs",
+    "test:local-patches": "yarn test:local-store && yarn test:local-canvas && yarn test:local-storage && yarn test:local-stack-config",
+    "test:local-storage": "vitest excalidraw-app/tests/localCanvasStorage.test.ts --watch=false",
+    "test:local-store": "node --test ./services/local-store/server.node-test.mjs",
     "test:other": "yarn prettier --list-different",
     "test:typecheck": "tsc",
     "test:update": "yarn test:app --update --watch=false",

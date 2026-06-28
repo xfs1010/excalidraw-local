@@ -37,6 +37,7 @@ import {
 
 import { encodeFilesForUpload } from "./FileManager";
 import { saveFilesToFirebase } from "./firebase";
+import { getBackendV2GetUrl, getBackendV2PostUrl } from "./remoteStorage";
 
 import type { WS_SUBTYPES } from "../app_constants";
 
@@ -62,8 +63,8 @@ export const getSyncableElements = (
     isSyncableElement(element),
   ) as SyncableExcalidrawElement[];
 
-const BACKEND_V2_GET = import.meta.env.VITE_APP_BACKEND_V2_GET_URL;
-const BACKEND_V2_POST = import.meta.env.VITE_APP_BACKEND_V2_POST_URL;
+const BACKEND_V2_GET = getBackendV2GetUrl();
+const BACKEND_V2_POST = getBackendV2PostUrl();
 
 const generateRoomId = async () => {
   const buffer = new Uint8Array(ROOM_ID_BYTES);

@@ -152,6 +152,37 @@ describe("Sidebar", () => {
         expect(node).toBe(null);
       });
     });
+
+    it("should stay open after an outside click when closeOnOutsideClick is disabled", async () => {
+      const { container } = await render(
+        <Excalidraw
+          initialData={{ appState: { openSidebar: { name: "customSidebar" } } }}
+        >
+          <Sidebar
+            name="customSidebar"
+            className="test-sidebar"
+            closeOnOutsideClick={false}
+          >
+            <Sidebar.Header />
+            <div id="test-sidebar-content">42</div>
+          </Sidebar>
+        </Excalidraw>,
+      );
+
+      await waitFor(() => {
+        expect(container.querySelector("#test-sidebar-content")).not.toBe(null);
+      });
+
+      fireEvent.pointerDown(document.body);
+
+      expect(container.querySelector("#test-sidebar-content")).not.toBe(null);
+
+      fireEvent.click(queryByTestId(container, "sidebar-close")!);
+
+      await waitFor(() => {
+        expect(container.querySelector("#test-sidebar-content")).toBe(null);
+      });
+    });
   });
 
   describe("<Sidebar.Header/>", () => {

@@ -1,0 +1,12 @@
+{
+  "name": "@excalidraw/local-store",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node ./server.mjs",
+    "test": "node --test ./server.node-test.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

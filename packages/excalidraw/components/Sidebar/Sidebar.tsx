@@ -52,6 +52,7 @@ export const SidebarInner = forwardRef(
       children,
       onDock,
       docked,
+      closeOnOutsideClick = true,
       className,
       ...rest
     }: SidebarProps & Omit<React.RefAttributes<HTMLDivElement>, "onSelect">,
@@ -117,11 +118,19 @@ export const SidebarInner = forwardRef(
           if ((event.target as Element).closest(".sidebar-trigger")) {
             return;
           }
-          if (!docked || !editorInterface.canFitSidebar) {
+          if (
+            closeOnOutsideClick &&
+            (!docked || !editorInterface.canFitSidebar)
+          ) {
             closeLibrary();
           }
         },
-        [closeLibrary, docked, editorInterface.canFitSidebar],
+        [
+          closeLibrary,
+          closeOnOutsideClick,
+          docked,
+          editorInterface.canFitSidebar,
+        ],
       ),
     );
 

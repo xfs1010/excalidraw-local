@@ -1,0 +1,75 @@
+# Patch Stack
+
+This project keeps local behavior as small, reviewable patches above official Excalidraw. The goal is to preserve upstream formats and call boundaries while localizing the cloud-backed behavior needed for self-hosting.
+
+## Current Baseline
+
+- Upstream repository: `https://github.com/excalidraw/excalidraw.git`
+- Baseline commit: `4ce70b815eccbe684866f83d2dcbcba8fc8a97a6`
+- Working branch: `local/self-hosted`
+
+## Accepted Local Patches
+
+1. Local store service for official-compatible share links plus room/file persistence.
+2. Frontend remote-storage adapter selected by local-mode environment variables.
+3. IndexedDB local multi-canvas storage with official `.excalidraw` export compatibility.
+4. Multi-canvas app-shell UI/actions without login, users, or account sync.
+5. Local Docker Compose path for the app, local-store, official room server, and persistent `local-store-data` volume.
+
+## Patch Files
+
+- `services/local-store/server.mjs`
+- `services/local-store/server.node-test.mjs`
+- `services/local-store/Dockerfile`
+- `docker-compose.local.yml`
+- `Dockerfile`
+- `excalidraw-app/tests/local-canvas-active-source.node-test.mjs`
+- `excalidraw-app/tests/local-stack-config.node-test.mjs`
+- `excalidraw-app/tests/localCanvasStorage.test.ts`
+- `excalidraw-app/tests/LocalCanvases.test.tsx`
+- `excalidraw-app/data/remoteStorage.ts`
+- `excalidraw-app/data/localCanvasStorage.ts`
+- `excalidraw-app/components/LocalCanvases.tsx`
+- direct wiring in `excalidraw-app/data/firebase.ts`, `excalidraw-app/data/index.ts`, `excalidraw-app/components/AppSidebar.tsx`, and `excalidraw-app/App.tsx`
+
+## Boundaries
+
+- No user accounts, login flows, or backend ownership model.
+- Backend persistence is allowed for behavior that official Excalidraw already backs with remote services.
+- Local mode must preserve official encryption and URL hash-key behavior.
+- Collaboration room persistence must reconcile with the stored room state before saving; blind room overwrites are not an accepted patch.
+- Local store defaults must stay loopback-only unless deployment docs and runtime configuration explicitly widen the network boundary.
+- External scene imports and collaboration rooms must detach the active local canvas binding before local canvas autosave can run again.
+- When a local canvas is active, it is the startup and autosave source of truth; singleton localStorage tab sync must not overwrite it.
+- Active local-canvas autosave must use the tab-scoped active session id, not the shared last-active localStorage key.
+- Local-canvas autosave must be queued/debounced and flushed before unload, visibility transitions, and manual local-canvas operations.
+- Multi-canvas migration must not auto-select an existing canvas after the active canvas was deliberately cleared by an external scene.
+- Local-canvas dialogs are custom app dialogs. Backdrop clicks do not close them; explicit controls and `Esc` close them.
+- Room snapshots stored in `services/local-store` must validate the encrypted `{ sceneVersion, iv, ciphertext }` JSON shape.
+- Docker Compose is a local development/operator path in `docker-compose.local.yml`; it must not replace the upstream-looking `docker-compose.yml`.
+- Compose build args must stay browser-visible: `VITE_APP_LOCAL_STORAGE_BACKEND_URL=http://localhost:8081` and `VITE_APP_WS_SERVER_URL=http://localhost:3002`.
+- The Compose stack remains anonymous-only: no login, OAuth, OIDC, JWT, backend users, account ownership, or user-owned backend APIs.
+- One-service packaging remains deferred.
+
+## Review Checklist
+
+Before adding a patch, answer:
+
+- Does this change preserve official import/export scene format?
+- Is the change isolated to an owned integration surface?
+- Can this patch be rebased over upstream `master` or a release tag?
+- Is any divergence from official behavior documented here?
+
+## Verification
+
+See `docs/VERIFICATION.md`.
+
+For the Compose stack, verify from this repository root:
+
+```powershell
+docker compose -f docker-compose.local.yml build
+docker compose -f docker-compose.local.yml up -d
+docker compose -f docker-compose.local.yml ps
+```
+
+Keep services running after verification unless shutdown is requested. Use `docker compose -f docker-compose.local.yml down` to stop containers while preserving the `local-store-data` volume; `down -v` deletes local persistence.

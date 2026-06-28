@@ -1,19 +1,38 @@
 import { DefaultSidebar, Sidebar, THEME } from "@excalidraw/excalidraw";
 import {
+  file as fileIcon,
   messageCircleIcon,
   presentationIcon,
 } from "@excalidraw/excalidraw/components/icons";
 import { LinkButton } from "@excalidraw/excalidraw/components/LinkButton";
 import { useUIAppState } from "@excalidraw/excalidraw/context/ui-appState";
 
+import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
+
+import { LocalCanvases } from "./LocalCanvases";
+
 import "./AppSidebar.scss";
 
-export const AppSidebar = () => {
+export const AppSidebar = ({
+  excalidrawAPI,
+  isCollaborating,
+}: {
+  excalidrawAPI: ExcalidrawImperativeAPI | null;
+  isCollaborating: boolean;
+}) => {
   const { theme, openSidebar } = useUIAppState();
 
   return (
-    <DefaultSidebar>
+    <DefaultSidebar closeOnOutsideClick={openSidebar?.tab !== "local-canvases"}>
       <DefaultSidebar.TabTriggers>
+        {excalidrawAPI && (
+          <Sidebar.TabTrigger
+            tab="local-canvases"
+            style={{ opacity: openSidebar?.tab === "local-canvases" ? 1 : 0.4 }}
+          >
+            {fileIcon}
+          </Sidebar.TabTrigger>
+        )}
         <Sidebar.TabTrigger
           tab="comments"
           style={{ opacity: openSidebar?.tab === "comments" ? 1 : 0.4 }}
@@ -50,6 +69,14 @@ export const AppSidebar = () => {
           </LinkButton>
         </div>
       </Sidebar.Tab>
+      {excalidrawAPI && (
+        <Sidebar.Tab tab="local-canvases" className="px-3">
+          <LocalCanvases
+            excalidrawAPI={excalidrawAPI}
+            isCollaborating={isCollaborating}
+          />
+        </Sidebar.Tab>
+      )}
       <Sidebar.Tab tab="presentation" className="px-3">
         <div className="app-sidebar-promo-container">
           <div
