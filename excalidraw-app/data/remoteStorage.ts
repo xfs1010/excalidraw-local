@@ -1,5 +1,7 @@
 import type { FileId } from "@excalidraw/element/types";
 
+import { getLocalStorageBackendBaseUrl } from "../localConfig";
+
 export type LocalStoredScene = {
   sceneVersion: number;
   iv: number[];
@@ -18,19 +20,15 @@ export class LocalRoomConflictError extends Error {
   }
 }
 
-const LOCAL_STORAGE_BACKEND_URL = import.meta.env
-  .VITE_APP_LOCAL_STORAGE_BACKEND_URL;
-
 export const isLocalStorageBackendEnabled = () =>
-  typeof LOCAL_STORAGE_BACKEND_URL === "string" &&
-  LOCAL_STORAGE_BACKEND_URL.trim() !== "";
+  getLocalStorageBackendBaseUrl().trim() !== "";
 
 export const getLocalStorageBackendUrl = (path = "") => {
   if (!isLocalStorageBackendEnabled()) {
     return null;
   }
 
-  const baseUrl = LOCAL_STORAGE_BACKEND_URL.replace(/\/+$/, "");
+  const baseUrl = getLocalStorageBackendBaseUrl().replace(/\/+$/, "");
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
 
   return `${baseUrl}${normalizedPath}`;

@@ -22,15 +22,12 @@
 
 ## Local self-hosted fork quick start
 
-This checkout is the maintained local fork in the surrounding
-`exceildraw/` workspace. It keeps the official Excalidraw baseline plus a small
-anonymous local stack:
+This checkout is the maintained local fork in the surrounding `exceildraw/` workspace. It keeps the official Excalidraw baseline plus a small anonymous local stack:
 
 - browser app at `http://localhost:3000`
 - local share/room/file backend at `http://localhost:8081`
 - official room server at `http://localhost:3002`
-- browser-owned IndexedDB local canvases with Chinese controls: `新建`,
-  `保存`, `另存为`
+- browser-owned IndexedDB local canvases with Chinese controls: `新建`, `保存`, `另存为`
 
 Run from this repository root:
 
@@ -39,10 +36,14 @@ docker compose -f docker-compose.local.yml up -d
 docker compose -f docker-compose.local.yml ps
 ```
 
-Open `http://localhost:3000`. Use `新建` for a blank local canvas, `保存` to
-persist the active canvas, `另存为` to duplicate it, and the canvas list rows to
-switch. Dialogs are custom app dialogs; blank-area clicks do not close them, and
-`Esc` closes them.
+To run on a new Linux host from prebuilt Docker Hub images without building source code, use:
+
+```bash
+docker compose -f docker-compose.hub.yml pull
+docker compose -f docker-compose.hub.yml up -d
+```
+
+Open `http://localhost:3000`. Use `新建` for a blank local canvas, `保存` to persist the active canvas, `另存为` to duplicate it, and the canvas list rows to switch. Dialogs are custom app dialogs; blank-area clicks do not close them, and `Esc` closes them.
 
 Stop without deleting local-store data:
 
@@ -50,8 +51,7 @@ Stop without deleting local-store data:
 docker compose -f docker-compose.local.yml down
 ```
 
-Full operator details live in [`docs/LOCAL-BACKEND.md`](docs/LOCAL-BACKEND.md)
-and [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
+Full operator details live in [`docs/LOCAL-BACKEND.md`](docs/LOCAL-BACKEND.md), [`docs/HUB-DEPLOYMENT.md`](docs/HUB-DEPLOYMENT.md), and [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
 
 中文交接文档：
 

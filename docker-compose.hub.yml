@@ -1,0 +1,58 @@
+services:
+  app:
+    image: xfs1010/excalidraw-local-app:${EXCALIDRAW_IMAGE_TAG:-official-4ce70b8-selfhosted-hubproxy1}
+    environment:
+      EXCALIDRAW_PUBLIC_ORIGIN: ${EXCALIDRAW_PUBLIC_ORIGIN:-}
+      EXCALIDRAW_LOCAL_STORAGE_BACKEND_URL: ${EXCALIDRAW_LOCAL_STORAGE_BACKEND_URL:-}
+      EXCALIDRAW_WS_SERVER_URL: ${EXCALIDRAW_WS_SERVER_URL:-}
+    ports:
+      - "${EXCALIDRAW_BIND_ADDRESS:-0.0.0.0}:${EXCALIDRAW_APP_PORT:-3000}:80"
+    depends_on:
+      local-store:
+        condition: service_healthy
+      room:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+
+  local-store:
+    image: xfs1010/excalidraw-local-store:${EXCALIDRAW_IMAGE_TAG:-official-4ce70b8-selfhosted-hubproxy1}
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8081
+      EXCALIDRAW_LOCAL_STORE_DIR: /data
+      LOCAL_STORE_ALLOWED_ORIGINS: "*"
+    volumes:
+      - local-store-data:/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "wget -q -O /dev/null http://127.0.0.1:8081/healthz || exit 1",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+    restart: unless-stopped
+
+  room:
+    image: xfs1010/excalidraw-local-room:${EXCALIDRAW_IMAGE_TAG:-official-4ce70b8-selfhosted-hubproxy1}
+    environment:
+      PORT: 80
+      CORS_ORIGIN: "*"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
+volumes:
+  local-store-data:

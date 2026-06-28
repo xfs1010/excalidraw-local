@@ -36,6 +36,8 @@ For Docker Compose, the app is built with host-visible browser URLs:
 - `VITE_APP_LOCAL_STORAGE_BACKEND_URL=http://localhost:8081`
 - `VITE_APP_WS_SERVER_URL=http://localhost:3002`
 
+The Docker image also supports runtime config through `/runtime-config.js`. `docker-compose.hub.yml` uses that path and the app container reverse-proxies `/api/v2/` to `local-store` and `/socket.io/` to `room`, so a new host can publish only `http://SERVER:3000` without rebuilding the frontend.
+
 Run from the repository root of `excalidraw-local/`:
 
 ```powershell
@@ -44,11 +46,24 @@ docker compose -f docker-compose.local.yml up -d
 docker compose -f docker-compose.local.yml ps
 ```
 
+Run from Docker Hub images without source builds:
+
+```powershell
+docker compose -f docker-compose.hub.yml pull
+docker compose -f docker-compose.hub.yml up -d
+docker compose -f docker-compose.hub.yml ps
+```
+
 Service URLs:
 
 - App: `http://localhost:3000`
 - Local-store health: `http://localhost:8081/healthz`
 - Room health: `http://localhost:3002`
+
+For the Hub stack, backend traffic is available through the app origin:
+
+- Local-store health: `http://localhost:3000/api/v2/healthz`
+- Room Socket.IO: `http://localhost:3000/socket.io/`
 
 The Compose stack remains anonymous-only. Do not add login, OAuth, OIDC, JWT, backend users, account ownership, or user-owned backend APIs to local-store.
 
@@ -68,14 +83,10 @@ The Compose stack remains anonymous-only. Do not add login, OAuth, OIDC, JWT, ba
    - close with `取消`, the submit/delete button, or `Esc`.
 4. Storage behavior:
    - local canvases and images are stored in the browser's IndexedDB.
-   - share links, room snapshots, and uploaded room files are stored by
-     `services/local-store` in the Docker volume `local-store-data`.
-   - deleting the final local canvas leaves the scene detached; it should not
-     recreate an automatic `Untitled` canvas.
+   - share links, room snapshots, and uploaded room files are stored by `services/local-store` in the Docker volume `local-store-data`.
+   - deleting the final local canvas leaves the scene detached; it should not recreate an automatic `Untitled` canvas.
 
-If a rebuilt container still shows old English local-canvas buttons, clear the
-browser's service worker/PWA cache for `http://localhost:3000` or use a clean
-browser profile.
+If a rebuilt container still shows old English local-canvas buttons, clear the browser's service worker/PWA cache for `http://localhost:3000` or use a clean browser profile.
 
 Stop without deleting data:
 

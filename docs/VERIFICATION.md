@@ -19,9 +19,7 @@ Result: passed. Coverage in this command:
 npx -y yarn@1.22.22 test:app excalidraw-app/tests/LocalCanvases.test.tsx --watch=false
 ```
 
-Result: passed, 4 focused UI tests. These cover Chinese local-canvas controls,
-custom create dialog behavior, backdrop non-close behavior, Escape close, and
-focus trapping.
+Result: passed, 4 focused UI tests. These cover Chinese local-canvas controls, custom create dialog behavior, backdrop non-close behavior, Escape close, and focus trapping.
 
 ```powershell
 npx -y yarn@1.22.22 test:typecheck
@@ -41,8 +39,7 @@ docker.exe compose -f docker-compose.local.yml up -d --force-recreate
 docker.exe compose -f docker-compose.local.yml ps
 ```
 
-Result: `app` and `local-store` rebuilt; `app`, `local-store`, and `room`
-containers recreated and healthy. Published ports are loopback-only:
+Result: `app` and `local-store` rebuilt; `app`, `local-store`, and `room` containers recreated and healthy. Published ports are loopback-only:
 
 - `127.0.0.1:3000->80/tcp`
 - `127.0.0.1:8081->8081/tcp`
@@ -54,8 +51,7 @@ curl -fsS http://localhost:8081/healthz
 curl -fsSI http://localhost:3002/
 ```
 
-Result: app and room returned `HTTP/1.1 200 OK`; local-store returned
-`{"ok":true}`.
+Result: app and room returned `HTTP/1.1 200 OK`; local-store returned `{"ok":true}`.
 
 ```powershell
 curl -X PUT http://localhost:8081/api/v2/rooms/schema-smoke `
@@ -64,8 +60,7 @@ curl -X PUT http://localhost:8081/api/v2/rooms/schema-smoke `
   --data '{"hello":"world"}'
 ```
 
-Result: rejected with `400` and message
-`Room payload must include sceneVersion, iv, and ciphertext byte arrays.`
+Result: rejected with `400` and message `Room payload must include sceneVersion, iv, and ciphertext byte arrays.`
 
 Browser smoke with Playwright after clearing PWA/service-worker cache confirmed:
 
@@ -76,8 +71,7 @@ Browser smoke with Playwright after clearing PWA/service-worker cache confirmed:
 
 ## Earlier Full-Suite Evidence In This Patch Stack
 
-Earlier in the patch stack, before the final document-level `Esc` dialog handler
-adjustment, these checks had passed:
+Earlier in the patch stack, before the final document-level `Esc` dialog handler adjustment, these checks had passed:
 
 - `npx -y yarn@1.22.22 install --frozen-lockfile --ignore-scripts --registry https://registry.npmmirror.com`
 - `npx -y yarn@1.22.22 test:code`
@@ -85,24 +79,16 @@ adjustment, these checks had passed:
 - `node -e "JSON.parse(require('fs').readFileSync('package.json','utf8')); JSON.parse(require('fs').readFileSync('services/local-store/package.json','utf8')); console.log('json ok')"`
 - `git diff --check`
 
-Known gap: after the final small `Esc` handler adjustment, full `test:code` was
-started but intentionally not rerun to completion because the user stopped
-long-running tests. The latest completed checks after that final adjustment are
-the focused UI test, local patch suite, typecheck, and Prettier/document check
-listed above.
+Known gap: after the final small `Esc` handler adjustment, full `test:code` was started but intentionally not rerun to completion because the user stopped long-running tests. The latest completed checks after that final adjustment are the focused UI test, local patch suite, typecheck, and Prettier/document check listed above.
 
-Known runtime gap: the Docker `app` image was rebuilt and recreated before the
-final document-level `Esc` handler adjustment. Source-level checks cover the fix,
-but the currently running container needs an `app` rebuild/recreate before that
-last handler change is present in the served bundle.
+Known runtime gap: the Docker `app` image was rebuilt and recreated before the final document-level `Esc` handler adjustment. Source-level checks cover the fix, but the currently running container needs an `app` rebuild/recreate before that last handler change is present in the served bundle.
 
 ## Notes
 
 - The focused Node test files are named `.node-test.mjs` so Vitest does not collect them as browser app suites.
 - The local patch test command also runs `excalidraw-app/tests/localCanvasStorage.test.ts` through Vitest to cover IndexedDB active-canvas behavior.
 - Yarn install/build produced peer dependency warnings; none failed the completed checks.
-- If a browser shows old English local-canvas buttons after rebuilding, clear
-  the Excalidraw service worker/PWA cache or use a clean browser profile.
+- If a browser shows old English local-canvas buttons after rebuilding, clear the Excalidraw service worker/PWA cache or use a clean browser profile.
 
 ## Docker Compose Local Stack Verification
 
@@ -166,3 +152,25 @@ Do not use `down -v` during persistence verification because it deletes the `loc
 - Run two browser tabs against local `excalidraw-room`; edit from both tabs and confirm the room snapshot reloads after both tabs close.
 
 The browser entrypoint is `http://localhost:3000`. The app must use `http://localhost:8081` for local-store and `http://localhost:3002` for the room server. The Compose path is anonymous-only and must not require login, OAuth, OIDC, JWT, backend users, or account ownership.
+
+## Docker Hub Stack Verification
+
+Run from `excalidraw-local/`:
+
+```powershell
+docker compose -f docker-compose.hub.yml config
+docker compose -f docker-compose.hub.yml pull
+docker compose -f docker-compose.hub.yml up -d --force-recreate
+docker compose -f docker-compose.hub.yml ps
+```
+
+Health checks:
+
+```powershell
+Invoke-WebRequest http://localhost:3000 -UseBasicParsing
+Invoke-WebRequest http://localhost:3000/runtime-config.js -UseBasicParsing
+Invoke-RestMethod http://localhost:3000/api/v2/healthz
+Invoke-WebRequest "http://localhost:3000/socket.io/?EIO=4&transport=polling" -UseBasicParsing
+```
+
+The Hub stack should publish only app port `3000` on the host. Local-store and room remain private Compose services reached through the app Nginx proxy.
