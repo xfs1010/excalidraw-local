@@ -139,6 +139,7 @@
 
     <!-- Excalidraw version -->
     <meta name="version" content="{version}" />
+    <script src="/runtime-config.js"></script>
 
     <% if (typeof VITE_APP_DEV_DISABLE_LIVE_RELOAD != 'undefined' &&
     VITE_APP_DEV_DISABLE_LIVE_RELOAD == true) { %>
@@ -213,7 +214,6 @@
       <h1 class="visually-hidden">Excalidraw</h1>
     </header>
     <div id="root"></div>
-    <script src="/runtime-config.js"></script>
     <script type="module" src="index.tsx"></script>
     <% if (typeof PROD != 'undefined' && PROD == true) { %>
     <!-- 100% privacy friendly analytics -->

@@ -4,13 +4,13 @@ This path runs the self-hosted stack from prebuilt Docker Hub images. It does no
 
 ## Images
 
-The default tag is `official-4ce70b8-selfhosted-hubproxy1`.
+The default tag is `official-4ce70b8-selfhosted-hubproxy2`.
 
 | Service | Image |
 | --- | --- |
-| `app` | `xfs1010/excalidraw-local-app:official-4ce70b8-selfhosted-hubproxy1` |
-| `local-store` | `xfs1010/excalidraw-local-store:official-4ce70b8-selfhosted-hubproxy1` |
-| `room` | `xfs1010/excalidraw-local-room:official-4ce70b8-selfhosted-hubproxy1` |
+| `app` | `xfs1010/excalidraw-local-app:official-4ce70b8-selfhosted-hubproxy2` |
+| `local-store` | `xfs1010/excalidraw-local-store:official-4ce70b8-selfhosted-hubproxy2` |
+| `room` | `xfs1010/excalidraw-local-room:official-4ce70b8-selfhosted-hubproxy2` |
 
 The `app` image serves the frontend and reverse-proxies:
 

@@ -13,7 +13,10 @@ const hubCompose = await readFile(
   resolve(__dirname, "../../docker-compose.hub.yml"),
   "utf8",
 );
-const dockerfile = await readFile(resolve(__dirname, "../../Dockerfile"), "utf8");
+const dockerfile = await readFile(
+  resolve(__dirname, "../../Dockerfile"),
+  "utf8",
+);
 const nginxConfig = await readFile(
   resolve(__dirname, "../../docker/nginx/default.conf"),
   "utf8",
@@ -22,6 +25,7 @@ const runtimeEntrypoint = await readFile(
   resolve(__dirname, "../../scripts/docker-entrypoint/40-runtime-config.sh"),
   "utf8",
 );
+const appHtml = await readFile(resolve(__dirname, "../index.html"), "utf8");
 
 test("local stack publishes browser-facing services on loopback only", () => {
   for (const binding of [
@@ -58,6 +62,11 @@ test("app image supplies same-origin runtime config and reverse proxy", () => {
   assert.match(dockerfile, /40-runtime-config\.sh/);
   assert.match(runtimeEntrypoint, /window\.location\.origin/);
   assert.match(runtimeEntrypoint, /EXCALIDRAW_PUBLIC_ORIGIN/);
+  assert.ok(
+    appHtml.indexOf('<script src="/runtime-config.js"></script>') <
+      appHtml.indexOf("</head>"),
+    "runtime config must be loaded from head so Vite keeps it before the bundle",
+  );
   assert.match(nginxConfig, /location = \/api\/v2\/healthz/);
   assert.match(nginxConfig, /proxy_pass http:\/\/local-store:8081\/healthz/);
   assert.match(nginxConfig, /location \/api\/v2\//);
