@@ -4,7 +4,22 @@ set -eu
 config_file="/usr/share/nginx/html/runtime-config.js"
 
 js_escape() {
-  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+  printf '%s' "$1" | awk '
+    BEGIN {
+      first_line = 1;
+    }
+    {
+      gsub(/\\/, "\\\\");
+      gsub(/"/, "\\\"");
+      gsub(/\r/, "\\r");
+      gsub(/\t/, "\\t");
+      if (!first_line) {
+        printf "\\n";
+      }
+      printf "%s", $0;
+      first_line = 0;
+    }
+  '
 }
 
 local_storage_backend_url="${EXCALIDRAW_LOCAL_STORAGE_BACKEND_URL:-}"

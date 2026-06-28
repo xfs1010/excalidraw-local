@@ -26,6 +26,14 @@ const runtimeEntrypoint = await readFile(
   "utf8",
 );
 const appHtml = await readFile(resolve(__dirname, "../index.html"), "utf8");
+const localConfig = await readFile(
+  resolve(__dirname, "../localConfig.ts"),
+  "utf8",
+);
+const viteConfig = await readFile(
+  resolve(__dirname, "../vite.config.mts"),
+  "utf8",
+);
 
 test("local stack publishes browser-facing services on loopback only", () => {
   for (const binding of [
@@ -73,4 +81,42 @@ test("app image supplies same-origin runtime config and reverse proxy", () => {
   assert.match(nginxConfig, /proxy_pass http:\/\/local-store:8081/);
   assert.match(nginxConfig, /location \/socket\.io\//);
   assert.match(nginxConfig, /proxy_pass http:\/\/room:80/);
+});
+
+test("hub app proxy preserves backend limits without leaking backend CORS", () => {
+  assert.match(nginxConfig, /client_max_body_size\s+25m;/);
+  assert.match(nginxConfig, /proxy_hide_header\s+Access-Control-Allow-Origin;/);
+  assert.match(
+    nginxConfig,
+    /proxy_hide_header\s+Access-Control-Allow-Methods;/,
+  );
+  assert.match(
+    nginxConfig,
+    /proxy_hide_header\s+Access-Control-Allow-Headers;/,
+  );
+  assert.doesNotMatch(hubCompose, /LOCAL_STORE_ALLOWED_ORIGINS:\s+"\*"/);
+  assert.doesNotMatch(hubCompose, /CORS_ORIGIN:\s+"\*"/);
+});
+
+test("runtime config is not cached or precached", () => {
+  assert.match(nginxConfig, /location = \/runtime-config\.js/);
+  assert.match(nginxConfig, /Cache-Control\s+"no-store"/);
+  assert.match(viteConfig, /globIgnores:[\s\S]*runtime-config\.js/);
+});
+
+test("runtime config helpers always return string fallbacks", () => {
+  assert.match(
+    localConfig,
+    /trimConfigValue\(import\.meta\.env\.VITE_APP_LOCAL_STORAGE_BACKEND_URL\)/,
+  );
+  assert.match(
+    localConfig,
+    /trimConfigValue\(import\.meta\.env\.VITE_APP_WS_SERVER_URL\)/,
+  );
+});
+
+test("runtime config entrypoint escapes multiline env values", () => {
+  assert.match(runtimeEntrypoint, /\\\\n/);
+  assert.match(runtimeEntrypoint, /\\\\r/);
+  assert.match(runtimeEntrypoint, /\\\\t/);
 });

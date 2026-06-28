@@ -8,8 +8,8 @@ const trimConfigValue = (value: unknown) =>
 
 export const getLocalStorageBackendBaseUrl = () =>
   trimConfigValue(runtimeConfig().localStorageBackendUrl) ||
-  import.meta.env.VITE_APP_LOCAL_STORAGE_BACKEND_URL;
+  trimConfigValue(import.meta.env.VITE_APP_LOCAL_STORAGE_BACKEND_URL);
 
 export const getCollabWsServerUrl = () =>
   trimConfigValue(runtimeConfig().wsServerUrl) ||
-  import.meta.env.VITE_APP_WS_SERVER_URL;
+  trimConfigValue(import.meta.env.VITE_APP_WS_SERVER_URL);

@@ -4,13 +4,13 @@ This path runs the self-hosted stack from prebuilt Docker Hub images. It does no
 
 ## Images
 
-The default tag is `official-4ce70b8-selfhosted-hubproxy2`.
+The default tag is `official-4ce70b8-selfhosted-hubproxy3`.
 
 | Service | Image |
 | --- | --- |
-| `app` | `xfs1010/excalidraw-local-app:official-4ce70b8-selfhosted-hubproxy2` |
-| `local-store` | `xfs1010/excalidraw-local-store:official-4ce70b8-selfhosted-hubproxy2` |
-| `room` | `xfs1010/excalidraw-local-room:official-4ce70b8-selfhosted-hubproxy2` |
+| `app` | `xfs1010/excalidraw-local-app:official-4ce70b8-selfhosted-hubproxy3` |
+| `local-store` | `xfs1010/excalidraw-local-store:official-4ce70b8-selfhosted-hubproxy3` |
+| `room` | `xfs1010/excalidraw-local-room:official-4ce70b8-selfhosted-hubproxy3` |
 
 The `app` image serves the frontend and reverse-proxies:
 
@@ -18,6 +18,15 @@ The `app` image serves the frontend and reverse-proxies:
 - `/socket.io/` to `room:80`
 
 The frontend reads `/runtime-config.js` before loading the app. By default the container writes runtime config that points storage and collaboration to the current browser origin, so a server opened as `http://SERVER:3000` uses `http://SERVER:3000/api/v2/` and `http://SERVER:3000/socket.io/`.
+
+The published images are currently built for `linux/amd64`.
+
+## Deployment Contract
+
+- Keep the Compose service names `local-store` and `room`; the app image proxies to those DNS names.
+- Serve the app at the origin root. Subpath deployments must preserve `/api/v2/`, `/socket.io/`, and `/runtime-config.js`.
+- Publish only the app port unless intentionally debugging on a trusted network.
+- Keep `/runtime-config.js` uncached so runtime endpoint changes take effect after container restarts.
 
 ## First Run On A New Linux Host
 
@@ -70,6 +79,15 @@ EXCALIDRAW_WS_SERVER_URL=https://draw.example.com
 curl -fsSI http://localhost:3000/
 curl -fsS http://localhost:3000/api/v2/healthz
 curl -fsSI 'http://localhost:3000/socket.io/?EIO=4&transport=polling'
+python3 - <<'PY'
+import urllib.request
+req = urllib.request.Request(
+    "http://localhost:3000/api/v2/post/",
+    data=b"x" * (2 * 1024 * 1024),
+    method="POST",
+)
+print(urllib.request.urlopen(req).status)
+PY
 docker compose -f docker-compose.hub.yml logs --tail=100 app local-store room
 ```
 
