@@ -27,6 +27,7 @@ This checkout is the maintained local fork in the surrounding `exceildraw/` work
 - browser app at `http://localhost:3000`
 - local share/room/file backend at `http://localhost:8081`
 - official room server at `http://localhost:3002`
+- local canvas edits synchronize across tabs with stale-save protection
 - browser-owned IndexedDB local canvases with Chinese controls: `新建`, `保存`, `另存为`
 
 Run from this repository root:

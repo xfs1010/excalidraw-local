@@ -46,6 +46,8 @@ export const STORAGE_KEYS = {
   LOCAL_STORAGE_DEBUG: "excalidraw-debug",
   VERSION_DATA_STATE: "version-dataState",
   VERSION_FILES: "version-files",
+  VERSION_LOCAL_CANVAS: "version-localCanvas",
+  VERSION_LOCAL_CANVAS_LIST: "version-localCanvasList",
 
   IDB_LIBRARY: "excalidraw-library",
   IDB_LOCAL_CANVASES: "excalidraw-local-canvases",

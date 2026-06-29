@@ -2,6 +2,42 @@
 
 Verification recorded for the local self-hosted patch stack.
 
+## 2026-06-30 Local Canvas Cross-Tab Regression Fix
+
+```powershell
+npx -y yarn@1.22.22 test:local-patches
+```
+
+Result: passed. Coverage in this command:
+
+- 12 local-store route/config tests.
+- 7 local-canvas active-source source-boundary tests.
+- 17 IndexedDB local-canvas storage tests.
+- 7 local-stack config tests.
+
+```powershell
+npx -y yarn@1.22.22 test:app excalidraw-app/tests/LocalCanvases.test.tsx --watch=false
+npx -y yarn@1.22.22 test:typecheck
+npx -y yarn@1.22.22 test:code
+git diff --check
+```
+
+Result: passed. `test:code` completed with the existing upstream `jsx-ast-utils` advisory output and exit code 0.
+
+Docker Hub stack replacement smoke after rebuilding the `app` image:
+
+```powershell
+docker build -t xfs1010/excalidraw-local-app:official-4ce70b8-selfhosted-hubproxy3 .
+docker compose -f docker-compose.hub.yml up -d --no-deps --force-recreate --no-build --pull never app
+docker compose -f docker-compose.hub.yml ps
+Invoke-WebRequest http://127.0.0.1:3000/ -UseBasicParsing
+Invoke-WebRequest http://127.0.0.1:3000/runtime-config.js -UseBasicParsing
+```
+
+Result: app, local-store, and room containers were healthy. The app image id was `sha256:e4c53795e2d07c909ef85674b992445a60a59608123a4a4c4ee65616ba5624e0`, and the app port was restored to `127.0.0.1:3000->80`.
+
+Known runtime gap: there is no full browser E2E test that drives two real tabs against IndexedDB and `storage` events. The regression is covered by source-boundary tests, IndexedDB unit tests, and manual container smoke; keep this gap in mind when changing the local-canvas sync protocol again.
+
 ## 2026-06-28 Accepted Fix Pass
 
 ```powershell
@@ -78,10 +114,6 @@ Earlier in the patch stack, before the final document-level `Esc` dialog handler
 - `npx -y yarn@1.22.22 test:app --watch=false`
 - `node -e "JSON.parse(require('fs').readFileSync('package.json','utf8')); JSON.parse(require('fs').readFileSync('services/local-store/package.json','utf8')); console.log('json ok')"`
 - `git diff --check`
-
-Known gap: after the final small `Esc` handler adjustment, full `test:code` was started but intentionally not rerun to completion because the user stopped long-running tests. The latest completed checks after that final adjustment are the focused UI test, local patch suite, typecheck, and Prettier/document check listed above.
-
-Known runtime gap: the Docker `app` image was rebuilt and recreated before the final document-level `Esc` handler adjustment. Source-level checks cover the fix, but the currently running container needs an `app` rebuild/recreate before that last handler change is present in the served bundle.
 
 ## Notes
 

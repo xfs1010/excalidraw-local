@@ -572,13 +572,93 @@ const ExcalidrawWrapper = () => {
       if (isTestEnv()) {
         return;
       }
-      if (LocalCanvasStorage.getActiveSessionId()) {
-        return;
-      }
       if (
         !document.hidden &&
         ((collabAPI && !collabAPI.isCollaborating()) || isCollabDisabled)
       ) {
+        const activeLocalCanvasId = LocalCanvasStorage.getActiveSessionId();
+        if (activeLocalCanvasId) {
+          const activeLocalCanvasVersion =
+            LocalCanvasStorage.getSavedStateVersion(activeLocalCanvasId);
+          if (LocalCanvasStorage.isSavedStateDeleted(activeLocalCanvasId)) {
+            LocalCanvasStorage.detachActiveSession(activeLocalCanvasId);
+            excalidrawAPI.resetScene();
+            excalidrawAPI.history.clear();
+            return;
+          }
+
+          if (
+            LocalCanvasStorage.isSavedStateNewer(
+              activeLocalCanvasId,
+              activeLocalCanvasVersion,
+            )
+          ) {
+            LocalCanvasStorage.discardPendingSave(activeLocalCanvasId);
+            LocalCanvasStorage.pauseAutosave(activeLocalCanvasId);
+            LocalCanvasStorage.waitForPendingSaves()
+              .then(() => {
+                if (
+                  !LocalCanvasStorage.isActiveSession(activeLocalCanvasId) ||
+                  LocalCanvasStorage.isSavedStateDeleted(activeLocalCanvasId)
+                ) {
+                  return null;
+                }
+                return LocalCanvasStorage.load(activeLocalCanvasId);
+              })
+              .then((data) => {
+                if (!LocalCanvasStorage.isActiveSession(activeLocalCanvasId)) {
+                  return;
+                }
+
+                if (
+                  LocalCanvasStorage.isSavedStateDeleted(activeLocalCanvasId)
+                ) {
+                  LocalCanvasStorage.detachActiveSession(activeLocalCanvasId);
+                  excalidrawAPI.resetScene();
+                  excalidrawAPI.history.clear();
+                  return;
+                }
+
+                if (!data) {
+                  LocalCanvasStorage.detachActiveSession(activeLocalCanvasId);
+                  excalidrawAPI.resetScene();
+                  excalidrawAPI.history.clear();
+                  return;
+                }
+
+                const files = data.files || {};
+                if (Object.keys(files).length) {
+                  excalidrawAPI.addFiles(Object.values(files));
+                }
+
+                excalidrawAPI.updateScene({
+                  elements: restoreElements(data.elements, null, {
+                    repairBindings: true,
+                  }),
+                  appState: restoreAppState(
+                    data.appState,
+                    excalidrawAPI.getAppState(),
+                  ),
+                  captureUpdate: CaptureUpdateAction.NEVER,
+                });
+                LocalCanvasStorage.markSavedStateSynced(
+                  activeLocalCanvasId,
+                  activeLocalCanvasVersion,
+                );
+                if (LocalCanvasStorage.isSavedStateNewer(activeLocalCanvasId)) {
+                  syncData();
+                }
+              })
+              .catch((error) => {
+                console.error(error);
+              })
+              .finally(() => {
+                LocalCanvasStorage.resumeAutosave(activeLocalCanvasId);
+              });
+          }
+          return;
+        }
+
         // don't sync if local state is newer or identical to browser state
         if (isBrowserStorageStateNewer(STORAGE_KEYS.VERSION_DATA_STATE)) {
           const localDataState = importFromLocalStorage();
@@ -658,15 +738,27 @@ const ExcalidrawWrapper = () => {
       }
     };
 
+    const onStorageChange = (event: StorageEvent) => {
+      if (
+        LocalCanvasStorage.isLocalCanvasVersionKey(event.key) ||
+        event.key === STORAGE_KEYS.VERSION_DATA_STATE ||
+        event.key === STORAGE_KEYS.VERSION_FILES
+      ) {
+        syncData();
+      }
+    };
+
     window.addEventListener(EVENT.HASHCHANGE, onHashChange, false);
     window.addEventListener(EVENT.UNLOAD, onUnload, false);
     window.addEventListener(EVENT.BLUR, visibilityChange, false);
+    window.addEventListener("storage", onStorageChange, false);
     document.addEventListener(EVENT.VISIBILITY_CHANGE, visibilityChange, false);
     window.addEventListener(EVENT.FOCUS, visibilityChange, false);
     return () => {
       window.removeEventListener(EVENT.HASHCHANGE, onHashChange, false);
       window.removeEventListener(EVENT.UNLOAD, onUnload, false);
       window.removeEventListener(EVENT.BLUR, visibilityChange, false);
+      window.removeEventListener("storage", onStorageChange, false);
       window.removeEventListener(EVENT.FOCUS, visibilityChange, false);
       document.removeEventListener(
         EVENT.VISIBILITY_CHANGE,
@@ -720,7 +812,7 @@ const ExcalidrawWrapper = () => {
     // not to evaludate the nested expression every time
     const activeLocalCanvasId = LocalCanvasStorage.getActiveSessionId();
     if (!collabAPI?.isCollaborating() && activeLocalCanvasId) {
-      if (!LocalCanvasStorage.isAutosavePaused()) {
+      if (!LocalCanvasStorage.isAutosavePaused(activeLocalCanvasId)) {
         LocalCanvasStorage.queueSave({
           id: activeLocalCanvasId,
           data: createLocalCanvasData(elements, appState, files),

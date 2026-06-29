@@ -15,6 +15,7 @@ This project keeps local behavior as small, reviewable patches above official Ex
 3. IndexedDB local multi-canvas storage with official `.excalidraw` export compatibility.
 4. Multi-canvas app-shell UI/actions without login, users, or account sync.
 5. Local Docker Compose path for the app, local-store, official room server, and persistent `local-store-data` volume.
+6. Cross-tab local-canvas version signaling, delete tombstones, and stale-save rejection for active local canvases.
 
 ## Patch Files
 
@@ -27,6 +28,7 @@ This project keeps local behavior as small, reviewable patches above official Ex
 - `excalidraw-app/tests/local-stack-config.node-test.mjs`
 - `excalidraw-app/tests/localCanvasStorage.test.ts`
 - `excalidraw-app/tests/LocalCanvases.test.tsx`
+- `excalidraw-app/app_constants.ts`
 - `excalidraw-app/data/remoteStorage.ts`
 - `excalidraw-app/data/localCanvasStorage.ts`
 - `excalidraw-app/components/LocalCanvases.tsx`
@@ -42,6 +44,9 @@ This project keeps local behavior as small, reviewable patches above official Ex
 - External scene imports and collaboration rooms must detach the active local canvas binding before local canvas autosave can run again.
 - When a local canvas is active, it is the startup and autosave source of truth; singleton localStorage tab sync must not overwrite it.
 - Active local-canvas autosave must use the tab-scoped active session id, not the shared last-active localStorage key.
+- Active local-canvas sync must re-check the tab-scoped active session before and after async IndexedDB loads; a stale cross-tab load must not apply into a different active canvas.
+- Local-canvas saves, including explicit manual saves, must reject stale base versions so an older tab cannot overwrite a newer tab's canvas state.
+- Local-canvas deletes must publish tombstones and list-version updates; stale metadata or queued saves must not resurrect deleted canvases.
 - Local-canvas autosave must be queued/debounced and flushed before unload, visibility transitions, and manual local-canvas operations.
 - Multi-canvas migration must not auto-select an existing canvas after the active canvas was deliberately cleared by an external scene.
 - Local-canvas dialogs are custom app dialogs. Backdrop clicks do not close them; explicit controls and `Esc` close them.

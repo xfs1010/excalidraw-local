@@ -51,15 +51,222 @@ test("active local canvas owns startup and skips singleton tab sync", () => {
     appSource,
     /const activeLocalCanvas = await LocalCanvasStorage\.loadActive\(\);[\s\S]*?const localDataState = activeLocalCanvas\?\.data \?\? importFromLocalStorage\(\);/,
   );
-  assert.match(
-    appSource,
-    /if \(LocalCanvasStorage\.getActiveSessionId\(\)\) \{[\s\S]*?return;[\s\S]*?if \(isBrowserStorageStateNewer\(STORAGE_KEYS\.VERSION_DATA_STATE\)\)/,
+
+  const syncDataIndex = appSource.indexOf(
+    "const syncData = debounce(() => {",
   );
+  const activeIdIndex = appSource.indexOf(
+    "const activeLocalCanvasId = LocalCanvasStorage.getActiveSessionId();",
+    syncDataIndex,
+  );
+  const activeBranchIndex = appSource.indexOf(
+    "if (activeLocalCanvasId) {",
+    activeIdIndex,
+  );
+  const singletonSyncIndex = appSource.indexOf(
+    "if (isBrowserStorageStateNewer(STORAGE_KEYS.VERSION_DATA_STATE))",
+    activeBranchIndex,
+  );
+  const activeSyncBranch = appSource.slice(activeBranchIndex, singletonSyncIndex);
+  const versionIndex = activeSyncBranch.indexOf(
+    "const activeLocalCanvasVersion =",
+  );
+  const getVersionIndex = activeSyncBranch.indexOf(
+    "LocalCanvasStorage.getSavedStateVersion(activeLocalCanvasId)",
+    versionIndex,
+  );
+  const newerCheckIndex = activeSyncBranch.indexOf(
+    "LocalCanvasStorage.isSavedStateNewer(",
+    getVersionIndex,
+  );
+  const newerCheckVersionIndex = activeSyncBranch.indexOf(
+    "activeLocalCanvasVersion",
+    newerCheckIndex,
+  );
+  const deletedCheckIndex = activeSyncBranch.indexOf(
+    "LocalCanvasStorage.isSavedStateDeleted(activeLocalCanvasId)",
+  );
+  const detachIndex = activeSyncBranch.indexOf(
+    "LocalCanvasStorage.detachActiveSession(activeLocalCanvasId);",
+    deletedCheckIndex,
+  );
+  const resetDeletedSceneIndex = activeSyncBranch.indexOf(
+    "excalidrawAPI.resetScene();",
+    deletedCheckIndex,
+  );
+  const discardIndex = activeSyncBranch.indexOf(
+    "LocalCanvasStorage.discardPendingSave(activeLocalCanvasId);",
+    newerCheckIndex,
+  );
+  const pauseIndex = activeSyncBranch.indexOf(
+    "LocalCanvasStorage.pauseAutosave(activeLocalCanvasId);",
+    discardIndex,
+  );
+  const waitForPendingSavesIndex = activeSyncBranch.indexOf(
+    "LocalCanvasStorage.waitForPendingSaves()",
+    pauseIndex,
+  );
+  const sessionGuardBeforeLoadIndex = activeSyncBranch.indexOf(
+    "LocalCanvasStorage.isActiveSession(activeLocalCanvasId)",
+    waitForPendingSavesIndex,
+  );
+  const loadIndex = activeSyncBranch.indexOf(
+    "LocalCanvasStorage.load(activeLocalCanvasId)",
+    sessionGuardBeforeLoadIndex,
+  );
+  const sessionGuardAfterLoadIndex = activeSyncBranch.indexOf(
+    "LocalCanvasStorage.isActiveSession(activeLocalCanvasId)",
+    loadIndex,
+  );
+  const addFilesIndex = activeSyncBranch.indexOf(
+    "excalidrawAPI.addFiles(Object.values(files));",
+    sessionGuardAfterLoadIndex,
+  );
+  const markSyncedIndex = activeSyncBranch.indexOf(
+    "LocalCanvasStorage.markSavedStateSynced(",
+    loadIndex,
+  );
+  const markSyncedVersionIndex = activeSyncBranch.indexOf(
+    "activeLocalCanvasVersion",
+    markSyncedIndex,
+  );
+  const newerRecheckIndex = activeSyncBranch.indexOf(
+    "LocalCanvasStorage.isSavedStateNewer(activeLocalCanvasId)",
+    markSyncedIndex,
+  );
+  const recursiveSyncIndex = activeSyncBranch.indexOf(
+    "syncData();",
+    newerRecheckIndex,
+  );
+
+  assert.notEqual(syncDataIndex, -1, "syncData must exist");
+  assert.ok(
+    activeIdIndex > syncDataIndex,
+    "syncData must read the tab-scoped active canvas id",
+  );
+  assert.ok(
+    activeBranchIndex > activeIdIndex,
+    "syncData must handle active local canvas before singleton storage",
+  );
+  assert.ok(
+    singletonSyncIndex > activeBranchIndex,
+    "singleton storage sync must remain after active local canvas handling",
+  );
+  assert.notEqual(
+    versionIndex,
+    -1,
+    "syncData must snapshot the active canvas version before async load",
+  );
+  assert.ok(
+    getVersionIndex > versionIndex,
+    "syncData must read the active canvas version from LocalCanvasStorage",
+  );
+  assert.ok(
+    newerCheckIndex > getVersionIndex &&
+      newerCheckVersionIndex > newerCheckIndex,
+    "syncData must compare against the snapshotted active canvas version",
+  );
+  assert.ok(
+    deletedCheckIndex > getVersionIndex && deletedCheckIndex < newerCheckIndex,
+    "syncData must handle active local canvas tombstones before loading updates",
+  );
+  assert.ok(
+    detachIndex > deletedCheckIndex,
+    "syncData must detach a tab from an active canvas deleted elsewhere",
+  );
+  assert.ok(
+    resetDeletedSceneIndex > detachIndex,
+    "syncData must clear the scene when the active local canvas was deleted elsewhere",
+  );
+  assert.ok(
+    discardIndex > newerCheckIndex,
+    "syncData must discard stale pending autosave before accepting remote state",
+  );
+  assert.ok(
+    pauseIndex > discardIndex,
+    "syncData must pause autosave after discarding stale pending save",
+  );
+  assert.ok(
+    waitForPendingSavesIndex > pauseIndex,
+    "syncData must wait for a drained autosave before loading remote state",
+  );
+  assert.ok(
+    sessionGuardBeforeLoadIndex > waitForPendingSavesIndex,
+    "syncData must stop before loading when the active session changed",
+  );
+  assert.ok(
+    loadIndex > sessionGuardBeforeLoadIndex,
+    "syncData must only load after drained stale saves are settled",
+  );
+  assert.ok(
+    sessionGuardAfterLoadIndex > loadIndex,
+    "syncData must stop before applying when the active session changed during load",
+  );
+  assert.ok(
+    addFilesIndex > pauseIndex,
+    "syncData must pause autosave before adding remote files",
+  );
+  assert.ok(
+    markSyncedIndex > addFilesIndex &&
+      markSyncedVersionIndex > markSyncedIndex,
+    "syncData must mark the exact loaded version after applying remote state",
+  );
+  assert.ok(
+    newerRecheckIndex > markSyncedIndex,
+    "syncData must recheck for a newer version that arrived during async load",
+  );
+  assert.ok(
+    recursiveSyncIndex > newerRecheckIndex,
+    "syncData must schedule another sync when a newer version remains pending",
+  );
+  assert.match(activeSyncBranch, /return;/);
   assert.match(
     appSource,
     /LocalCanvasStorage\.queueSave\(\{[\s\S]*?id: activeLocalCanvasId,[\s\S]*?data: createLocalCanvasData\(\s*elements,\s*appState,\s*files\s*\)/,
   );
   assert.match(appSource, /LocalCanvasStorage\.flushSave\(\)/);
+  assert.match(
+    appSource,
+    /const onStorageChange = \(event: StorageEvent\) => \{[\s\S]*?LocalCanvasStorage\.isLocalCanvasVersionKey\(event\.key\)[\s\S]*?syncData\(\);[\s\S]*?\};/,
+  );
+  assert.match(
+    appSource,
+    /window\.addEventListener\("storage", onStorageChange, false\);/,
+  );
+  assert.match(
+    appSource,
+    /window\.removeEventListener\("storage", onStorageChange, false\);/,
+  );
+  assert.match(
+    storageSource,
+    /static isLocalCanvasVersionKey = \(key: string \| null\) =>/,
+  );
+  assert.match(
+    storageSource,
+    /static isActiveSession = \(id: LocalCanvasId\) =>/,
+  );
+});
+
+test("local canvas list refreshes when another tab changes metadata", () => {
+  assert.match(
+    localCanvasesSource,
+    /const handleStorageChange = \(event: StorageEvent\) => \{[\s\S]*?LocalCanvasStorage\.isCanvasListVersionKey\(event\.key\)[\s\S]*?refreshCanvases\(\);[\s\S]*?\};/,
+  );
+  assert.match(
+    localCanvasesSource,
+    /window\.addEventListener\("storage", handleStorageChange\);/,
+  );
+  assert.match(
+    localCanvasesSource,
+    /window\.removeEventListener\("storage", handleStorageChange\);/,
+  );
+});
+
+test("manual local canvas saves use stale-version guarded storage writes", () => {
+  assert.match(
+    localCanvasesSource,
+    /const metadata = await LocalCanvasStorage\.saveIfSynced\(\{[\s\S]*?id,[\s\S]*?name,[\s\S]*?data: getCurrentCanvasData\(\),[\s\S]*?\}\);/,
+  );
 });
 
 test("paused active local canvas autosave does not fall through to singleton storage", () => {
@@ -83,7 +290,7 @@ test("paused active local canvas autosave does not fall through to singleton sto
   assert.notEqual(activeIdIndex, -1, "onChange must use tab-scoped active id");
   assert.match(
     appSource.slice(localCanvasBranchIndex, returnIndex),
-    /LocalCanvasStorage\.isAutosavePaused\(\)/,
+    /LocalCanvasStorage\.isAutosavePaused\(activeLocalCanvasId\)/,
   );
   assert.ok(
     queueIndex > localCanvasBranchIndex && queueIndex < returnIndex,

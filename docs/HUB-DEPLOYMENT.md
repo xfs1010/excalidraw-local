@@ -12,6 +12,21 @@ The default tag is `official-4ce70b8-selfhosted-hubproxy3`.
 | `local-store` | `xfs1010/excalidraw-local-store:official-4ce70b8-selfhosted-hubproxy3` |
 | `room` | `xfs1010/excalidraw-local-room:official-4ce70b8-selfhosted-hubproxy3` |
 
+Before replacing an existing tag, keep a backup tag for rollback:
+
+```bash
+docker tag \
+  xfs1010/excalidraw-local-app:official-4ce70b8-selfhosted-hubproxy3 \
+  xfs1010/excalidraw-local-app:official-4ce70b8-selfhosted-hubproxy3-backup-YYYYMMDDHHMMSS
+```
+
+Build and publish the app image from this repository root:
+
+```bash
+docker build -t xfs1010/excalidraw-local-app:official-4ce70b8-selfhosted-hubproxy3 .
+docker push xfs1010/excalidraw-local-app:official-4ce70b8-selfhosted-hubproxy3
+```
+
 The `app` image serves the frontend and reverse-proxies:
 
 - `/api/v2/` to `local-store:8081`

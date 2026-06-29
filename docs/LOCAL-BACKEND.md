@@ -86,6 +86,18 @@ The Compose stack remains anonymous-only. Do not add login, OAuth, OIDC, JWT, ba
    - share links, room snapshots, and uploaded room files are stored by `services/local-store` in the Docker volume `local-store-data`.
    - deleting the final local canvas leaves the scene detached; it should not recreate an automatic `Untitled` canvas.
 
+## Cross-Tab Local Canvas Sync
+
+Local canvases are browser-owned IndexedDB records, but each tab receives sync signals through `localStorage` version keys:
+
+- `version-localCanvas:<id>`: latest saved state version for one canvas.
+- `version-localCanvas:deleted:<id>`: delete tombstone for one canvas.
+- `version-localCanvasList`: canvas list metadata version.
+
+When a tab has an active local canvas, the app treats that tab's active session id as the authority. Cross-tab storage events can load a newer IndexedDB snapshot, but the app must re-check that the same canvas is still active before and after the async load. Autosaves and manual saves carry the last synced canvas version and an invalidation token; stale writes are discarded instead of overwriting a newer tab's edits. Deletes win over equal or older saved versions so stale queued saves or metadata cannot recreate a deleted canvas.
+
+The same rules apply to the local-canvas list dialog: it refreshes from `version-localCanvasList` and must hide tombstoned metadata.
+
 If a rebuilt container still shows old English local-canvas buttons, clear the browser's service worker/PWA cache for `http://localhost:3000` or use a clean browser profile.
 
 Stop without deleting data:

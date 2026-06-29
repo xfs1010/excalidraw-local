@@ -90,30 +90,27 @@ const useLocalCanvasDialogKeyboard = <T extends HTMLElement>(
     };
   }, [onCancel]);
 
-  const onKeyDown = useCallback(
-    (event: React.KeyboardEvent<HTMLElement>) => {
-      if (event.key !== KEYS.TAB || !panelRef.current) {
-        return;
-      }
+  const onKeyDown = useCallback((event: React.KeyboardEvent<HTMLElement>) => {
+    if (event.key !== KEYS.TAB || !panelRef.current) {
+      return;
+    }
 
-      const focusableElements = getFocusableDialogElements(panelRef.current);
-      if (!focusableElements.length) {
-        return;
-      }
+    const focusableElements = getFocusableDialogElements(panelRef.current);
+    if (!focusableElements.length) {
+      return;
+    }
 
-      const [firstElement] = focusableElements;
-      const lastElement = focusableElements[focusableElements.length - 1];
+    const [firstElement] = focusableElements;
+    const lastElement = focusableElements[focusableElements.length - 1];
 
-      if (event.shiftKey && document.activeElement === firstElement) {
-        event.preventDefault();
-        lastElement.focus();
-      } else if (!event.shiftKey && document.activeElement === lastElement) {
-        event.preventDefault();
-        firstElement.focus();
-      }
-    },
-    [],
-  );
+    if (event.shiftKey && document.activeElement === firstElement) {
+      event.preventDefault();
+      lastElement.focus();
+    } else if (!event.shiftKey && document.activeElement === lastElement) {
+      event.preventDefault();
+      firstElement.focus();
+    }
+  }, []);
 
   return { onKeyDown, panelRef };
 };
@@ -288,19 +285,26 @@ export const LocalCanvases = React.memo(
       const handleActiveCanvasChange = () => {
         setActiveId(LocalCanvasStorage.getActiveId());
       };
+      const handleStorageChange = (event: StorageEvent) => {
+        if (LocalCanvasStorage.isCanvasListVersionKey(event.key)) {
+          refreshCanvases();
+        }
+      };
 
       window.addEventListener(
         LOCAL_CANVAS_ACTIVE_CHANGE_EVENT,
         handleActiveCanvasChange,
       );
+      window.addEventListener("storage", handleStorageChange);
 
       return () => {
         window.removeEventListener(
           LOCAL_CANVAS_ACTIVE_CHANGE_EVENT,
           handleActiveCanvasChange,
         );
+        window.removeEventListener("storage", handleStorageChange);
       };
-    }, []);
+    }, [refreshCanvases]);
 
     const getCurrentCanvasData = useCallback((): LocalCanvasData => {
       const elements = excalidrawAPI.getSceneElementsIncludingDeleted();
@@ -337,11 +341,15 @@ export const LocalCanvases = React.memo(
     const saveCanvas = useCallback(
       async (id: LocalCanvasId, name?: string) => {
         await LocalCanvasStorage.flushSave();
-        const metadata = await LocalCanvasStorage.save({
+        const metadata = await LocalCanvasStorage.saveIfSynced({
           id,
           name,
           data: getCurrentCanvasData(),
         });
+        if (!metadata) {
+          await refreshCanvases();
+          return;
+        }
         setActiveId(metadata.id);
         await refreshCanvases();
         excalidrawAPI.setToast({ message: "已保存到本地画布。" });
