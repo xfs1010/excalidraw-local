@@ -5,6 +5,7 @@ import {
 import { isInitializedImageElement } from "@excalidraw/element";
 import { getSceneVersion } from "@excalidraw/element";
 import { createStore, del, entries, get, set } from "idb-keyval";
+import isEqual from "lodash/isEqual";
 
 import type { ImportedDataState } from "@excalidraw/excalidraw/data/types";
 import type { ExcalidrawElement, FileId } from "@excalidraw/element/types";
@@ -605,9 +606,16 @@ export class LocalCanvasStorage {
       return null;
     }
 
+    const nextName = name?.trim() || metadata.name || DEFAULT_LOCAL_CANVAS_NAME;
+    // Applying a cross-tab update also fires onChange. Publishing that same
+    // snapshot again can invalidate a pending edit in the originating tab.
+    if (nextName === metadata.name && isEqual(existingData, canvasData)) {
+      return metadata;
+    }
+
     const nextMetadata: LocalCanvasMetadata = {
       ...metadata,
-      name: name?.trim() || metadata.name || DEFAULT_LOCAL_CANVAS_NAME,
+      name: nextName,
       updated: now,
       lastOpened: now,
       sceneVersion: getCanvasSceneVersion(canvasData),
@@ -654,7 +662,7 @@ export class LocalCanvasStorage {
     LocalCanvasStorage.pendingSave = {
       id,
       data,
-      baseVersion: readLocalCanvasSavedStateVersion(id),
+      baseVersion: readLocalCanvasSyncedStateVersion(id),
       invalidationToken: getLocalCanvasSaveInvalidationToken(id),
     };
     LocalCanvasStorage.clearSaveTimer();
@@ -754,33 +762,20 @@ export class LocalCanvasStorage {
       return;
     }
 
-    if (
-      activeSessionId === id ||
-      activeId === id ||
-      (activeId && !canvases.some((canvas) => canvas.id === activeId))
-    ) {
-      const [nextCanvas] = canvases;
-      LocalCanvasStorage.setActiveId(nextCanvas.id);
+    if (activeSessionId === id) {
+      LocalCanvasStorage.setActiveId(canvases[0].id);
+    } else if (activeId && !canvases.some((canvas) => canvas.id === activeId)) {
+      localStorage.setItem(
+        STORAGE_KEYS.LOCAL_STORAGE_ACTIVE_CANVAS,
+        activeSessionId ?? canvases[0].id,
+      );
     }
   };
 
   static ensureMigratedFromSingleton = async () => {
     const canvases = await LocalCanvasStorage.list();
-    const activeId = LocalCanvasStorage.getActiveId();
-
-    if (canvases.some((canvas) => canvas.id === activeId)) {
-      LocalCanvasStorage.activeSessionId = activeId;
-      return activeId;
-    }
-
-    if (activeId && canvases.length) {
-      const [firstCanvas] = canvases;
-      LocalCanvasStorage.setActiveId(firstCanvas.id);
-      return firstCanvas.id;
-    }
-
     if (canvases.length) {
-      return null;
+      return LocalCanvasStorage.getActiveSessionId();
     }
 
     if (readMigrationFlag()) {

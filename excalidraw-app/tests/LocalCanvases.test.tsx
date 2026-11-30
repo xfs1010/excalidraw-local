@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { getDefaultAppState } from "@excalidraw/excalidraw/appState";
@@ -60,6 +66,26 @@ describe("LocalCanvases", () => {
     expect(screen.getByRole("button", { name: "另存为" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "New" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  });
+
+  test("opening the sidebar and saving keeps this tab's canvas selected", async () => {
+    const other = await LocalCanvasStorage.create({ name: "Other tab" });
+    const current = await LocalCanvasStorage.create({ name: "This tab" });
+    localStorage.setItem(STORAGE_KEYS.LOCAL_STORAGE_ACTIVE_CANVAS, other.id);
+    const save = vi.spyOn(LocalCanvasStorage, "saveIfSynced");
+    renderLocalCanvases();
+
+    const selected = await screen.findByTitle("This tab");
+    expect(selected.closest("[data-active]")).toHaveAttribute(
+      "data-active",
+      "true",
+    );
+    fireEvent.click(screen.getByTitle("保存当前画布"));
+    await waitFor(() =>
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({ id: current.id }),
+      ),
+    );
   });
 
   test("opens an Excalidraw-styled create dialog instead of a browser prompt", () => {

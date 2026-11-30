@@ -250,7 +250,7 @@ export const LocalCanvases = React.memo(
   ({ excalidrawAPI, isCollaborating }: LocalCanvasesProps) => {
     const [canvases, setCanvases] = useState<LocalCanvasMetadata[]>([]);
     const [activeId, setActiveId] = useState<LocalCanvasId | null>(
-      LocalCanvasStorage.getActiveId(),
+      LocalCanvasStorage.getActiveSessionId(),
     );
     const [busy, setBusy] = useState(false);
     const [nameDialog, setNameDialog] = useState<NameDialogState | null>(null);
@@ -260,7 +260,7 @@ export const LocalCanvases = React.memo(
 
     const refreshCanvases = useCallback(async () => {
       setCanvases(await LocalCanvasStorage.list());
-      setActiveId(LocalCanvasStorage.getActiveId());
+      setActiveId(LocalCanvasStorage.getActiveSessionId());
     }, []);
 
     useEffect(() => {
@@ -283,7 +283,7 @@ export const LocalCanvases = React.memo(
 
     useEffect(() => {
       const handleActiveCanvasChange = () => {
-        setActiveId(LocalCanvasStorage.getActiveId());
+        setActiveId(LocalCanvasStorage.getActiveSessionId());
       };
       const handleStorageChange = (event: StorageEvent) => {
         if (LocalCanvasStorage.isCanvasListVersionKey(event.key)) {
@@ -513,7 +513,12 @@ export const LocalCanvases = React.memo(
         }
 
         await LocalCanvasStorage.delete(canvas.id);
-        const nextActiveId = LocalCanvasStorage.getActiveId();
+        if (canvas.id !== activeId) {
+          await refreshCanvases();
+          setDeleteDialogCanvas(null);
+          return;
+        }
+        const nextActiveId = LocalCanvasStorage.getActiveSessionId();
         const nextData = nextActiveId
           ? await LocalCanvasStorage.load(nextActiveId)
           : null;

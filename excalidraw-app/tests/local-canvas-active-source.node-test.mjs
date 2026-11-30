@@ -354,9 +354,13 @@ test("local canvas switching suppresses transition autosave and restores files b
   );
 });
 
-test("cleared active local canvas stays detached when canvases already exist", () => {
-  assert.match(
-    storageSource,
-    /if \(activeId && canvases\.length\) \{[\s\S]*?LocalCanvasStorage\.setActiveId\(firstCanvas\.id\);/,
+test("opening the sidebar cannot bind a tab to another tab's last active canvas", () => {
+  const migration = storageSource.slice(
+    storageSource.indexOf("static ensureMigratedFromSingleton ="),
   );
+  assert.match(
+    migration,
+    /if \(canvases\.length\) \{\s*return LocalCanvasStorage\.getActiveSessionId\(\);/,
+  );
+  assert.doesNotMatch(migration, /LocalCanvasStorage\.getActiveId\(/);
 });

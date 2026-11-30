@@ -319,6 +319,49 @@ describe("LocalCanvasStorage", () => {
     expect(LocalCanvasStorage.isSavedStateNewer(metadata.id)).toBe(true);
   });
 
+  test("autosaving a restored scene does not publish another change", async () => {
+    const data = {
+      elements: [createImageElement("same")],
+      appState: { viewBackgroundColor: "#ffffff" },
+      files: { same: createImageFile("same") },
+    };
+    const canvas = await LocalCanvasStorage.create({ data });
+    const version = LocalCanvasStorage.getSavedStateVersion(canvas.id);
+    const listVersion = getLocalCanvasListVersion();
+    const restored = (await LocalCanvasStorage.load(canvas.id))!;
+
+    LocalCanvasStorage.queueSaveActive(restored);
+    await LocalCanvasStorage.flushSave();
+    expect(LocalCanvasStorage.getSavedStateVersion(canvas.id)).toBe(version);
+    expect(getLocalCanvasListVersion()).toBe(listVersion);
+
+    LocalCanvasStorage.queueSaveActive({
+      ...restored,
+      appState: { viewBackgroundColor: "#000000" },
+    });
+    await LocalCanvasStorage.flushSave();
+    expect(LocalCanvasStorage.getSavedStateVersion(canvas.id)).toBeGreaterThan(
+      version!,
+    );
+  });
+
+  test("an autosave queued before applying another tab's update keeps that update", async () => {
+    const canvas = await LocalCanvasStorage.create({ data: emptyCanvasData });
+    const originalVersion = LocalCanvasStorage.getSavedStateVersion(canvas.id);
+    const remoteElement = createImageElement("remote");
+    await LocalCanvasStorage.save({
+      id: canvas.id,
+      data: { ...emptyCanvasData, elements: [remoteElement] },
+    });
+    LocalCanvasStorage.markSavedStateSynced(canvas.id, originalVersion);
+
+    LocalCanvasStorage.queueSaveActive(emptyCanvasData);
+    await LocalCanvasStorage.flushSave();
+    expect((await LocalCanvasStorage.load(canvas.id))?.elements).toEqual([
+      remoteElement,
+    ]);
+  });
+
   test("active saves reject stale explicit writes when another tab won", async () => {
     const metadata = await LocalCanvasStorage.create({
       name: "Stale explicit save canvas",
