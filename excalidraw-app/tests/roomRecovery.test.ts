@@ -1,6 +1,10 @@
 import { webcrypto } from "node:crypto";
 
-import { generateEncryptionKey } from "@excalidraw/excalidraw/data/encryption";
+import {
+  encryptData,
+  generateEncryptionKey,
+} from "@excalidraw/excalidraw/data/encryption";
+import { promisifyRequest } from "idb-keyval";
 import { API } from "@excalidraw/excalidraw/tests/helpers/api";
 import { vi } from "vitest";
 
@@ -13,6 +17,44 @@ import {
 } from "../collab/roomRecovery";
 
 describe("private room recovery", () => {
+  it("lists older encrypted copies without reading their payloads", async () => {
+    vi.stubGlobal("crypto", webcrypto);
+    try {
+      const roomKey = await generateEncryptionKey();
+      const original = { elements: [{ id: "old-shape" }] };
+      const encrypted = await encryptData(roomKey, JSON.stringify(original));
+      const opening = indexedDB.open("excalidraw-room-recovery");
+      opening.onupgradeneeded = () =>
+        opening.result.createObjectStore("copies");
+      const db = await promisifyRequest<IDBDatabase>(opening);
+      try {
+        const tx = db.transaction("copies", "readwrite");
+        const store = tx.objectStore("copies");
+        store.put({ created: 15, ...encrypted }, ["legacy-room", "first"]);
+        store.put({ created: 30, ...encrypted }, ["legacy-room", "second"]);
+        store.put({ created: 20, ...encrypted }, ["other-room", "third"]);
+        await promisifyRequest(tx);
+      } finally {
+        db.close();
+      }
+      const read = vi.spyOn(IDBObjectStore.prototype, "get");
+      const readAll = vi.spyOn(IDBObjectStore.prototype, "getAll");
+      const cursor = vi.spyOn(IDBObjectStore.prototype, "openCursor");
+      expect(await listRoomRecovery("legacy-room")).toEqual([
+        { id: "second", created: 30 },
+        { id: "first", created: 15 },
+      ]);
+      expect(read).not.toHaveBeenCalled();
+      expect(readAll).not.toHaveBeenCalled();
+      expect(cursor).not.toHaveBeenCalled();
+      expect(await loadRoomRecovery("legacy-room", roomKey, "first")).toEqual(
+        original,
+      );
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    }
+  });
   it.each([undefined, "image-bytes"])(
     "rejects an incomplete image placeholder (%s)",
     async (fileId) => {

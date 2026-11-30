@@ -583,7 +583,7 @@ export const LocalCanvases = React.memo(
         if (LocalCanvasStorage.getActiveSessionId()) {
           await saveCurrent(true);
         } else {
-          await LocalCanvasStorage.create({ data: currentData() });
+          await LocalCanvasStorage.saveAnonymousAsCanvas(currentData());
           setNotice({ text: "已保存到本地画布。" });
         }
         await refresh();
@@ -687,14 +687,14 @@ export const LocalCanvases = React.memo(
         if (!target) {
           return;
         }
-        const latest = await LocalCanvasStorage.loadRecord(target.id);
-        if (!latest) {
+        const latest = await LocalCanvasStorage.getMetadata(target.id);
+        if (!latest || latest.deleted) {
           closeDialog();
           await refresh();
           return;
         }
-        if (latest.metadata.revision !== target.revision) {
-          setDeleteDialogCanvas(latest.metadata);
+        if (latest.revision !== target.revision) {
+          setDeleteDialogCanvas(latest);
           setDialogError("这张画布已被修改，请重新确认删除。");
           return;
         }
@@ -716,8 +716,9 @@ export const LocalCanvases = React.memo(
         await LocalCanvasStorage.delete(target.id, revision);
         closeDialog();
         if (wasActive) {
-          const [next] = await LocalCanvasStorage.list();
-          const record = next && (await LocalCanvasStorage.loadRecord(next.id));
+          const nextId = LocalCanvasStorage.getActiveSessionId();
+          const record =
+            nextId && (await LocalCanvasStorage.loadRecord(nextId));
           if (record) {
             await applyCanvas(record.metadata, record.data);
           } else {

@@ -3,13 +3,52 @@ import {
   encryptData,
 } from "@excalidraw/excalidraw/data/encryption";
 import { serializeAsJSON } from "@excalidraw/excalidraw/data/json";
-import { createStore, get, keys, update } from "idb-keyval";
+import { get, promisifyRequest } from "idb-keyval";
 
 import type { ExcalidrawElement } from "@excalidraw/element/types";
 import type { AppState, BinaryFiles } from "@excalidraw/excalidraw/types";
 import type { ExportedDataState } from "@excalidraw/excalidraw/data/types";
 
-const recovery = createStore("excalidraw-room-recovery", "copies");
+import type { UseStore } from "idb-keyval";
+
+let opening: Promise<IDBDatabase> | undefined;
+
+const openRecovery = () => {
+  if (!opening) {
+    opening = new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("excalidraw-room-recovery", 2);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        const copies = db.objectStoreNames.contains("copies")
+          ? request.transaction!.objectStore("copies")
+          : db.createObjectStore("copies");
+        copies.createIndex("created", "created");
+      };
+      request.onblocked = () =>
+        reject(new Error("请关闭或刷新旧版画布窗口，再重试打开恢复稿。"));
+      request.onerror = () => {
+        opening = undefined;
+        reject(request.error);
+      };
+      request.onsuccess = () => {
+        const db = request.result;
+        db.onversionchange = () => {
+          opening = undefined;
+          db.close();
+        };
+        // A previously blocked request can finish once the old window closes.
+        opening = Promise.resolve(db);
+        resolve(db);
+      };
+    });
+  }
+  return opening;
+};
+
+const recovery: UseStore = async (mode, operation) => {
+  const db = await openRecovery();
+  return operation(db.transaction("copies", mode).objectStore("copies"));
+};
 
 type EncryptedCopy = {
   created: number;
@@ -48,26 +87,36 @@ export const saveRoomRecovery = async (
     "local",
   );
   const encrypted = await encryptData(roomKey, serialized);
-  await update<EncryptedCopy>(
-    [roomId, id],
-    (existing) => existing ?? { created: Date.now(), ...encrypted },
-    recovery,
-  );
+  await recovery("readwrite", async (copies) => {
+    const key = [roomId, id];
+    const existing = await promisifyRequest<IDBValidKey | undefined>(
+      copies.getKey(key),
+    );
+    if (existing === undefined) {
+      copies.add({ created: Date.now(), ...encrypted }, key);
+    }
+    await promisifyRequest(copies.transaction);
+  });
   return id;
 };
 
-export const listRoomRecovery = async (roomId: string) => {
-  const matches = (await keys(recovery)).filter(
-    (key): key is [string, string] =>
-      Array.isArray(key) && key[0] === roomId && typeof key[1] === "string",
-  );
-  return Promise.all(
-    matches.map(async (key) => {
-      const copy = await get<EncryptedCopy>(key, recovery);
-      return { id: key[1], created: copy!.created };
-    }),
-  ).then((copies) => copies.sort((a, b) => b.created - a.created));
-};
+export const listRoomRecovery = (roomId: string) =>
+  recovery("readonly", async (copies) => {
+    const result: { id: string; created: number }[] = [];
+    const request = copies.index("created").openKeyCursor(null, "prev");
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (cursor) {
+        const key = cursor.primaryKey;
+        if (Array.isArray(key) && key[0] === roomId) {
+          result.push({ id: String(key[1]), created: Number(cursor.key) });
+        }
+        cursor.continue();
+      }
+    };
+    await promisifyRequest(copies.transaction);
+    return result;
+  });
 
 export const loadRoomRecovery = async (
   roomId: string,

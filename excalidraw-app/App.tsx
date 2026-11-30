@@ -115,7 +115,7 @@ import {
 } from "./data";
 
 import { updateStaleImageStatuses } from "./data/FileManager";
-import { FileStatusStore } from "./data/fileStatusStore";
+import { FileStatusStore, fileStatusStore } from "./data/fileStatusStore";
 import { importUsernameFromLocalStorage } from "./data/localStorage";
 import {
   LocalCanvasStorage,
@@ -438,6 +438,7 @@ const ExcalidrawWrapper = () => {
   const initialRenderFor =
     useRef<ReturnType<typeof LocalCanvasStorage.getActiveSessionId>>(null);
   const sceneRequest = useRef(0);
+  const shareFileStatus = useRef<FileStatusStore | null>(null);
   const wrapper = useRef<HTMLDivElement>(null);
   const debugCanvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -525,6 +526,7 @@ const ExcalidrawWrapper = () => {
         return;
       }
 
+      shareFileStatus.current = null;
       const generation = sceneRequest.current;
       const source = LocalCanvasStorage.getActiveSessionId();
       const href = wrapper.current?.ownerDocument.defaultView?.location.href;
@@ -569,27 +571,24 @@ const ExcalidrawWrapper = () => {
           }, [] as FileId[]) || [];
 
         if (data.isExternalScene) {
-          if (fileIds.length) {
-            // Direct Firebase call (not through FileManager), so track manually
-            FileStatusStore.updateStatuses(
-              fileIds.map((id) => [id, "loading"]),
-            );
-          }
+          // Two shares may reference the same image while their downloads overlap.
+          const status = new FileStatusStore();
+          shareFileStatus.current = status;
+          status.updateStatuses(fileIds.map((id) => [id, "loading"]));
           loadFilesFromFirebase(
             `${FIREBASE_STORAGE_PREFIXES.shareLinkFiles}/${data.id}`,
             data.key,
             fileIds,
           ).then(({ loadedFiles, erroredFiles }) => {
-            if (!current()) {
-              return;
+            if (current()) {
+              excalidrawAPI.addFiles(loadedFiles);
+              updateStaleImageStatuses({
+                excalidrawAPI,
+                erroredFiles,
+                elements: excalidrawAPI.getSceneElementsIncludingDeleted(),
+              });
             }
-            excalidrawAPI.addFiles(loadedFiles);
-            updateStaleImageStatuses({
-              excalidrawAPI,
-              erroredFiles,
-              elements: excalidrawAPI.getSceneElementsIncludingDeleted(),
-            });
-            FileStatusStore.updateStatuses([
+            status.updateStatuses([
               ...loadedFiles.map((f) => [f.id, "loaded"] as [FileId, "loaded"]),
               ...[...erroredFiles.keys()].map(
                 (id) => [id, "error"] as [FileId, "error"],
@@ -638,6 +637,13 @@ const ExcalidrawWrapper = () => {
           /^(#json=|#url=|#room=)/.test(ownerWindow.location.hash),
       );
       try {
+        if (
+          event &&
+          !LocalCanvasStorage.isExternalScene() &&
+          !LocalCanvasStorage.getActiveSessionId()
+        ) {
+          await LocalCanvasStorage.flushAnonymous();
+        }
         await LocalCanvasStorage.flushSave();
         if (
           event &&
@@ -906,6 +912,7 @@ const ExcalidrawWrapper = () => {
       if (
         excalidrawAPI &&
         (LocalCanvasStorage.hasPending() ||
+          LocalCanvasStorage.shouldPreventAnonymousUnload() ||
           LocalData.fileStorage.shouldPreventUnload(
             excalidrawAPI.getSceneElements(),
           ))
@@ -1047,11 +1054,20 @@ const ExcalidrawWrapper = () => {
   // onExport — intercepts file save to wait for pending image loads
   // ---------------------------------------------------------------------------
   const onExport: Required<ExcalidrawProps>["onExport"] = useCallback(
-    async function* () {
-      let snapshot = FileStatusStore.getSnapshot();
-      const { pending, total } = FileStatusStore.getPendingCount(
-        snapshot.value,
-      );
+    async function* (_type, { elements }) {
+      const ids = new Set<FileId>();
+      for (const el of elements) {
+        if (!el.isDeleted && isInitializedImageElement(el)) {
+          ids.add(el.fileId);
+        }
+      }
+      const status =
+        (LocalCanvasStorage.isExternalScene() &&
+          !collabAPI?.isCollaborating() &&
+          shareFileStatus.current) ||
+        fileStatusStore;
+      let snapshot = status.getSnapshot();
+      const { pending, total } = status.getPendingCount(snapshot.value, ids);
       if (pending === 0) {
         return;
       }
@@ -1065,9 +1081,11 @@ const ExcalidrawWrapper = () => {
 
       // Wait for all pending images to finish
       while (true) {
-        snapshot = await FileStatusStore.pull(snapshot.version);
-        const { pending: nowPending, total: nowTotal } =
-          FileStatusStore.getPendingCount(snapshot.value);
+        snapshot = await status.pull(snapshot.version);
+        const { pending: nowPending, total: nowTotal } = status.getPendingCount(
+          snapshot.value,
+          ids,
+        );
 
         yield {
           type: "progress",
@@ -1085,7 +1103,7 @@ const ExcalidrawWrapper = () => {
         }
       }
     },
-    [],
+    [collabAPI],
   );
 
   // const onExport = () => {

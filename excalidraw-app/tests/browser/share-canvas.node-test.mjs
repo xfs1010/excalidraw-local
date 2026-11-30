@@ -93,6 +93,51 @@ test("C4 opening a share and saving a local copy preserves the original window a
   await b.getByRole("button", { name: "导出链接", exact: true }).click();
   const link = await b.locator('input[value*="#json="]').inputValue();
   assert.equal(new URL(link).origin, base.origin);
+  // Leave the share in the original window while its attachment is still in flight.
+  const isAttachment = (request) =>
+    request.method() === "GET" && request.url().includes("/api/v2/files/");
+  let resumeDownload;
+  const resumed = new Promise((resolve) => {
+    resumeDownload = resolve;
+  });
+  const holdDownload = async (route) => {
+    if (route.request().method() === "GET") {
+      await resumed;
+    }
+    await route.continue();
+  };
+  await a.route("**/api/v2/files/**", holdDownload);
+  try {
+    const started = a.waitForRequest(isAttachment);
+    await a.evaluate((hash) => {
+      window.location.hash = hash;
+    }, new URL(link).hash);
+    await a
+      .getByRole("button", { name: /替换我的内容|Replace my content/i })
+      .click();
+    await a.waitForFunction(() =>
+      window.collab.excalidrawAPI
+        .getSceneElements()
+        .some((el) => el.type === "image"),
+    );
+    await started;
+    await a.goBack();
+    await a.waitForFunction(() =>
+      window.collab.excalidrawAPI
+        .getSceneElements()
+        .some((el) => el.type === "rectangle"),
+    );
+    const completed = a.waitForEvent("requestfinished", {
+      predicate: isAttachment,
+    });
+    resumeDownload();
+    await completed;
+    assert.deepEqual(content(await exportFile(a)), original);
+  } finally {
+    resumeDownload();
+    await a.unroute("**/api/v2/files/**", holdDownload);
+  }
+
   const viewer = await context.newPage();
   await viewer.goto(link);
   await viewer

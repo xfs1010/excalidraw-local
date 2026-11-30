@@ -5,19 +5,19 @@ import type { FileId } from "@excalidraw/element/types";
 export type FileLoadingStatus = "loading" | "loaded" | "error";
 
 export class FileStatusStore {
-  private static store = new VersionedSnapshotStore<
+  private readonly store = new VersionedSnapshotStore<
     Map<FileId, FileLoadingStatus>
   >(new Map());
 
-  static getSnapshot() {
+  getSnapshot() {
     return this.store.getSnapshot();
   }
 
-  static pull(sinceVersion?: number) {
+  pull(sinceVersion?: number) {
     return this.store.pull(sinceVersion);
   }
 
-  static updateStatuses(updates: Array<[FileId, FileLoadingStatus]>) {
+  updateStatuses(updates: Array<[FileId, FileLoadingStatus]>) {
     if (!updates.length) {
       return;
     }
@@ -34,15 +34,18 @@ export class FileStatusStore {
     });
   }
 
-  static getPendingCount(statuses: Map<FileId, FileLoadingStatus>) {
+  getPendingCount(
+    statuses: Map<FileId, FileLoadingStatus>,
+    fileIds: ReadonlySet<FileId>,
+  ) {
     let pending = 0;
-    let total = 0;
-    for (const status of statuses.values()) {
-      total++;
-      if (status === "loading") {
+    for (const id of fileIds) {
+      if (statuses.get(id) === "loading") {
         pending++;
       }
     }
-    return { pending, total };
+    return { pending, total: fileIds.size };
   }
 }
+
+export const fileStatusStore = new FileStatusStore();

@@ -19,13 +19,19 @@ import {
   claimLegacyDraft,
   readWindowDraft,
   clearWindowDraft,
-  sameDocument,
+  forgetAnonymousId,
+  ownAnonymousRecord,
+  readAnonymousId,
+  rememberAnonymousId,
 } from "./localCanvasDrafts";
 
 import { LocalData } from "./LocalData";
 import {
   canvasTransaction,
+  DEFAULT_LOCAL_CANVAS_NAME,
   directory,
+  insertCanvas,
+  sameDocument,
   scenes,
   readRequest,
 } from "./localCanvasDatabase";
@@ -100,7 +106,7 @@ const notifySave = (
   );
 };
 
-export const DEFAULT_LOCAL_CANVAS_NAME = "未命名画布";
+export { DEFAULT_LOCAL_CANVAS_NAME };
 
 const LOCAL_CANVAS_AUTOSAVE_TIMEOUT = 500;
 const LOCAL_CANVAS_VERSION_STORAGE_PREFIX = `${STORAGE_KEYS.VERSION_LOCAL_CANVAS}:`;
@@ -381,12 +387,6 @@ const assertImageFiles = (data: LocalCanvasData) => {
   }
 };
 
-// For an unnamed canvas this draft is also the last saved original.
-const persistAnonymousDraft = async (draft: WindowDraft) => {
-  assertImageFiles(draft.data);
-  return persistWindowDraft(draft);
-};
-
 export class LocalCanvasStorage {
   private static autosavePauseDepth = 0;
   private static autosaveSessionPauseDepths = new Map<LocalCanvasId, number>();
@@ -395,6 +395,8 @@ export class LocalCanvasStorage {
   private static appliedData: LocalCanvasData | undefined;
   private static appliedName = "";
   private static anonymousDraft: WindowDraft | null = null;
+  private static anonymousRecord: LocalCanvasMetadata | null = null;
+  private static anonymousWriting = false;
   private static anonymousWrite = Promise.resolve();
   private static anonymousWriteFailed = false;
   private static saveChain: Promise<LocalCanvasMetadata | null> =
@@ -521,6 +523,11 @@ export class LocalCanvasStorage {
   static setActiveId = (id: LocalCanvasId | null) => {
     LocalCanvasStorage.activeSessionId = id;
     sessionStorage.setItem(sessionSelection, id ?? "");
+    if (id && !LocalCanvasStorage.shouldPreventAnonymousUnload()) {
+      LocalCanvasStorage.anonymousDraft = null;
+      LocalCanvasStorage.anonymousRecord = null;
+      forgetAnonymousId();
+    }
     if (!id) {
       LocalCanvasStorage.discardPendingSave();
     }
@@ -568,6 +575,16 @@ export class LocalCanvasStorage {
 
   static list = () => LocalCanvasStorage.listByDeletion(false);
   static listDeleted = () => LocalCanvasStorage.listByDeletion(true);
+
+  static getMetadata = (id: LocalCanvasId) =>
+    canvasTransaction(
+      "readonly",
+      (tx) =>
+        readRequest<LocalCanvasMetadata | undefined>(
+          tx.objectStore(directory).get(id),
+        ),
+      [directory],
+    );
 
   static loadRecord = (id: LocalCanvasId) =>
     canvasTransaction("readonly", async (tx) => {
@@ -659,10 +676,20 @@ export class LocalCanvasStorage {
   };
 
   static loadAnonymous = async () => {
-    const draft = await readWindowDraft(null);
-    LocalCanvasStorage.anonymousDraft = draft;
-    if (draft) {
-      return draft.data;
+    const id = await readAnonymousId();
+    const record = id && (await LocalCanvasStorage.loadRecord(id));
+    LocalCanvasStorage.anonymousRecord = record ? record.metadata : null;
+    LocalCanvasStorage.anonymousDraft = null;
+    if (record && id) {
+      await ownAnonymousRecord(id);
+      LocalCanvasStorage.anonymousDraft = {
+        canvasId: null,
+        baseVersion: record.metadata.revision ?? null,
+        copyId: id,
+        name: record.metadata.name,
+        data: record.data,
+      };
+      return record.data;
     }
     const legacy = importFromLocalStorage();
     if (
@@ -690,14 +717,33 @@ export class LocalCanvasStorage {
       data: { ...legacy, files },
     });
     LocalCanvasStorage.anonymousDraft = claimed;
+    if (claimed) {
+      LocalCanvasStorage.anonymousRecord = (await LocalCanvasStorage.loadRecord(
+        claimed.copyId,
+      ))!.metadata;
+      publishLocalCanvasListVersionSignal();
+    }
     return claimed?.data ?? normalizeCanvasData();
   };
 
-  static saveAnonymous = (data: LocalCanvasData) => {
+  static shouldPreventAnonymousUnload = () =>
+    LocalCanvasStorage.anonymousWriting ||
+    LocalCanvasStorage.anonymousWriteFailed;
+
+  static flushAnonymous = async () => {
+    let write;
+    do {
+      write = LocalCanvasStorage.anonymousWrite;
+      await write;
+    } while (write !== LocalCanvasStorage.anonymousWrite);
+  };
+
+  static saveAnonymous = (data: LocalCanvasData, confirm = false) => {
     const previous = LocalCanvasStorage.anonymousDraft;
     if (
+      !confirm &&
       !LocalCanvasStorage.anonymousWriteFailed &&
-      sameDocument(previous?.data, data)
+      sameDocument(previous?.data ?? normalizeCanvasData(), data)
     ) {
       return LocalCanvasStorage.anonymousWrite;
     }
@@ -710,24 +756,86 @@ export class LocalCanvasStorage {
     };
     LocalCanvasStorage.anonymousDraft = draft;
     LocalCanvasStorage.anonymousWriteFailed = false;
-    LocalCanvasStorage.anonymousWrite = persistAnonymousDraft(draft);
-    LocalCanvasStorage.anonymousWrite.catch(() => {
-      if (LocalCanvasStorage.anonymousDraft === draft) {
-        LocalCanvasStorage.anonymousWriteFailed = true;
-        notifySave("当前草稿尚未保存，请重试或导出画布。");
-      }
-    });
+    LocalCanvasStorage.anonymousWriting = true;
+    LocalCanvasStorage.anonymousWrite = LocalCanvasStorage.anonymousWrite
+      .catch(() => {})
+      .then(async () => {
+        // Intermediate drag frames can be replaced until their transaction starts.
+        if (LocalCanvasStorage.anonymousDraft !== draft) {
+          return;
+        }
+        assertImageFiles(draft.data);
+        const original = LocalCanvasStorage.anonymousRecord;
+        let saved: LocalCanvasMetadata | undefined;
+        if (original && (await ownAnonymousRecord(original.id))) {
+          const result = await LocalCanvasStorage.commitCanvas({
+            id: original.id,
+            baseVersion: original.revision,
+            data: draft.data,
+          });
+          if ("metadata" in result) {
+            saved = result.metadata;
+          }
+        } else if (original && confirm) {
+          const current = await LocalCanvasStorage.loadRecord(original.id);
+          if (current && sameDocument(current.data, draft.data)) {
+            saved = current.metadata;
+          }
+        }
+        if (!saved) {
+          saved = await LocalCanvasStorage.create({
+            id: draft.copyId,
+            data: draft.data,
+            activate: false,
+          });
+          await ownAnonymousRecord(saved.id, true);
+        }
+        LocalCanvasStorage.anonymousRecord = saved;
+        rememberAnonymousId(saved.id);
+      })
+      .then(
+        () => {
+          if (LocalCanvasStorage.anonymousDraft === draft) {
+            LocalCanvasStorage.anonymousWriting = false;
+          }
+        },
+        (error) => {
+          if (LocalCanvasStorage.anonymousDraft === draft) {
+            LocalCanvasStorage.anonymousWriting = false;
+            LocalCanvasStorage.anonymousWriteFailed = true;
+            notifySave("当前草稿尚未保存，请重试或导出画布。");
+          }
+          throw error;
+        },
+      );
+    LocalCanvasStorage.anonymousWrite.catch(() => {});
     return LocalCanvasStorage.anonymousWrite;
+  };
+
+  static saveAnonymousAsCanvas = async (data: LocalCanvasData) => {
+    await LocalCanvasStorage.saveAnonymous(data, true);
+    await LocalCanvasStorage.flushAnonymous();
+    const saved = LocalCanvasStorage.anonymousRecord!;
+    LocalCanvasStorage.bindLoaded(
+      saved.id,
+      saved.revision,
+      LocalCanvasStorage.anonymousDraft?.data ?? data,
+      saved.name,
+    );
+    return saved;
   };
 
   static loadActive = async (current = () => true) => {
     const selected = sessionStorage.getItem(sessionSelection);
     const id =
-      selected === null
+      selected === null && !(await readAnonymousId())
         ? LocalCanvasStorage.getActiveId()
-        : (selected as LocalCanvasId);
+        : (selected as LocalCanvasId | null);
     if (!id) {
       await canvasTransaction("readonly", async () => null);
+      if (current()) {
+        sessionStorage.setItem(sessionSelection, "");
+      }
       return null;
     }
     const [record, draft] = await Promise.all([
@@ -792,34 +900,7 @@ export class LocalCanvasStorage {
         }
         throw new Error("同一画布标识已有其他内容，请另存。");
       }
-      let title = name?.trim();
-      if (!title || title === DEFAULT_LOCAL_CANVAS_NAME) {
-        const all: LocalCanvasMetadata[] = await readRequest(records.getAll());
-        const names = new Set(
-          all.filter((item) => !item.deleted).map((item) => item.name),
-        );
-        let number = 1;
-        do {
-          title =
-            number === 1
-              ? DEFAULT_LOCAL_CANVAS_NAME
-              : `${DEFAULT_LOCAL_CANVAS_NAME} ${number}`;
-          number++;
-        } while (names.has(title));
-      }
-      const now = Date.now();
-      const entry: LocalCanvasMetadata = {
-        id,
-        name: title,
-        created: now,
-        updated: now,
-        lastOpened: now,
-        sceneVersion: getCanvasSceneVersion(canvasData),
-        revision: 1,
-      };
-      records.add(entry, id);
-      tx.objectStore(scenes).add(canvasData, id);
-      return entry;
+      return insertCanvas(tx, id, canvasData, name);
     });
     publishLocalCanvasVersionSignal(id, metadata.revision!);
     publishLocalCanvasListVersionSignal();
@@ -1136,37 +1217,63 @@ export class LocalCanvasStorage {
     const activeSessionId = LocalCanvasStorage.getActiveSessionId();
 
     if (!canvases.length) {
-      LocalCanvasStorage.setActiveId(null);
       writeMigrationFlag();
+    }
+    if (
+      activeSessionId !== id &&
+      (!activeId || canvases.some((canvas) => canvas.id === activeId))
+    ) {
       return;
     }
-
+    // A migrated directory entry may have no body. Keep it available for
+    // recovery, and only select a drawing the editor can actually open.
+    const next = await canvasTransaction(
+      "readonly",
+      async (tx) => {
+        const bodies = tx.objectStore(scenes);
+        for (const canvas of canvases) {
+          if ((await readRequest(bodies.getKey(canvas.id))) !== undefined) {
+            return canvas.id;
+          }
+        }
+        return null;
+      },
+      [scenes],
+    );
+    const lastOpened = activeSessionId ?? next;
     if (activeSessionId === id) {
-      LocalCanvasStorage.setActiveId(canvases[0].id);
-    } else if (activeId && !canvases.some((canvas) => canvas.id === activeId)) {
+      LocalCanvasStorage.setActiveId(next);
+    } else if (lastOpened) {
       localStorage.setItem(
         STORAGE_KEYS.LOCAL_STORAGE_ACTIVE_CANVAS,
-        activeSessionId ?? canvases[0].id,
+        lastOpened,
       );
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.LOCAL_STORAGE_ACTIVE_CANVAS);
     }
   };
 
   static ensureMigratedFromSingleton = async () => {
+    // A failed edit must not hide other saved canvases when this panel opens.
+    await LocalCanvasStorage.anonymousWrite.catch(() => {});
     const canvases = await LocalCanvasStorage.list();
     if (canvases.length) {
-      return LocalCanvasStorage.getActiveSessionId();
+      return (
+        LocalCanvasStorage.getActiveSessionId() ??
+        canvases.find(
+          (entry) => entry.id === LocalCanvasStorage.anonymousRecord?.id,
+        )?.id ??
+        null
+      );
     }
 
-    if (readMigrationFlag()) {
+    if (LocalCanvasStorage.anonymousWriteFailed || readMigrationFlag()) {
       return null;
     }
 
-    await LocalCanvasStorage.anonymousWrite;
-    const windowDraft = await readWindowDraft(null);
-    const localData: LocalCanvasData =
-      windowDraft?.data ?? importFromLocalStorage();
+    const localData = importFromLocalStorage();
     const elements = (localData.elements || []) as ExcalidrawElement[];
-    const files: BinaryFiles = { ...localData.files };
+    const files: BinaryFiles = {};
     const fileIds = getImageFileIds(elements).filter((id) => !files[id]);
 
     if (fileIds.length) {
@@ -1177,7 +1284,7 @@ export class LocalCanvasStorage {
     }
 
     const metadata = await LocalCanvasStorage.create({
-      id: windowDraft?.copyId ?? ("legacy-singleton" as LocalCanvasId),
+      id: "legacy-singleton" as LocalCanvasId,
       name: DEFAULT_LOCAL_CANVAS_NAME,
       data: {
         elements,

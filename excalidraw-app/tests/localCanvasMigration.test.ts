@@ -1,4 +1,5 @@
 import "fake-indexeddb/auto";
+import { createStore, set } from "idb-keyval";
 import { expect, test } from "vitest";
 
 import { STORAGE_KEYS } from "../app_constants";
@@ -93,10 +94,23 @@ test("migration waits for an old writer and preserves its last edit on retry", a
       "no-body",
     );
     await expect(LocalCanvasStorage.list()).rejects.toThrow(/旧.*窗口/);
+    const image = {
+      type: "image",
+      id: "same-picture",
+      fileId: "same-file",
+      version: 1,
+    };
+    const file = {
+      id: "same-file",
+      dataURL: "data:image/png;base64,AA==",
+      mimeType: "image/png",
+      created: 1,
+      lastRetrieved: 1,
+    };
     await put(body, "data", {
-      elements: [],
+      elements: [image],
       appState: { viewBackgroundColor: "#123456" },
-      files: {},
+      files: { "same-file": file },
     });
     metadata.close();
     body.close();
@@ -121,6 +135,19 @@ test("migration waits for an old writer and preserves its last edit on retry", a
     expect(await LocalCanvasStorage.listDeleted()).toContainEqual(
       expect.objectContaining({ id: "deleted-id", name: "旧库已删除" }),
     );
+    // The old singleton still references these exact bytes. Reading them
+    // through the real file manager assigns a fresh lastRetrieved value.
+    localStorage.setItem(
+      STORAGE_KEYS.LOCAL_STORAGE_ELEMENTS,
+      JSON.stringify([image]),
+    );
+    localStorage.setItem(
+      STORAGE_KEYS.LOCAL_STORAGE_APP_STATE,
+      JSON.stringify({ viewBackgroundColor: "#123456" }),
+    );
+    await set(file.id, file, createStore("files-db", "files-store"));
+    expect((await LocalCanvasStorage.loadAnonymous()).elements).toEqual([]);
+    expect(await LocalCanvasStorage.list()).toHaveLength(list.length);
   } finally {
     metadata.close();
     body.close();

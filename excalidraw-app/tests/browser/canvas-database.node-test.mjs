@@ -14,6 +14,93 @@ const pageForStorage = async (context, origin) => {
   return page;
 };
 
+test("v2 tab drafts become discoverable after the tab closed and existing tabs retain their own selection", async (t) => {
+  const url = new URL(process.env.CANVAS_TEST_BASE_URL);
+  assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(url.hostname));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const context = await browser.newContext();
+  const oldTab = await pageForStorage(context, url.origin);
+  await oldTab.evaluate(async () => {
+    const request = indexedDB.open("excalidraw-local-canvases-metadata-db", 2);
+    request.onupgradeneeded = () => {
+      for (const store of [
+        "original",
+        "directory",
+        "scenes",
+        "migration",
+        "drafts",
+      ]) {
+        request.result.createObjectStore(store);
+      }
+    };
+    const db = await new Promise((resolve, reject) => {
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const tx = db.transaction(["drafts", "migration"], "readwrite");
+    tx.objectStore("migration").put(true, ["complete"]);
+    for (const [id, color] of [
+      ["closed", "#abcdef"],
+      ["open", "#123456"],
+    ]) {
+      tx.objectStore("drafts").put(
+        {
+          copyId: id,
+          name: "",
+          canvasId: null,
+          baseVersion: null,
+          data: {
+            elements: [],
+            files: {},
+            appState: { viewBackgroundColor: color },
+          },
+        },
+        "excalidraw-window-draft:anonymous:" + id,
+      );
+    }
+    await new Promise((resolve, reject) => {
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+    });
+    db.close();
+    sessionStorage.setItem(
+      "excalidraw-window-draft:anonymous",
+      "excalidraw-window-draft:anonymous:open",
+    );
+  });
+  const reader = await context.newPage();
+  await reader.goto(url.origin);
+  await reader.getByTestId("toolbar-rectangle").waitFor();
+  await oldTab.goto(url.origin);
+  await oldTab.getByTestId("toolbar-rectangle").waitFor();
+  const colors = () =>
+    reader.evaluate(async () => {
+      const { LocalCanvasStorage } = await import(
+        "/data/localCanvasStorage.ts"
+      );
+      const entries = await LocalCanvasStorage.list();
+      return Promise.all(
+        entries.map(async ({ id }) => [
+          id,
+          (await LocalCanvasStorage.load(id)).appState.viewBackgroundColor,
+        ]),
+      );
+    });
+  const expected = [
+    ["closed", "#abcdef"],
+    ["open", "#123456"],
+  ];
+  assert.deepEqual((await colors()).sort(), expected);
+  await oldTab.waitForFunction(
+    () =>
+      window.collab?.excalidrawAPI?.getAppState().viewBackgroundColor ===
+      "#123456",
+  );
+  await reader.reload();
+  assert.deepEqual((await colors()).sort(), expected);
+});
+
 test("a closed migration page resumes verified rows and keeps archived image bytes", async (t) => {
   const url = new URL(process.env.CANVAS_TEST_BASE_URL);
   assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(url.hostname));

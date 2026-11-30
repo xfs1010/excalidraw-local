@@ -15,6 +15,11 @@ import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 
 import { STORAGE_KEYS } from "../app_constants";
 import { LocalCanvases } from "../components/LocalCanvases";
+import {
+  canvasTransaction,
+  directory,
+  scenes,
+} from "../data/localCanvasDatabase";
 import { LocalCanvasStorage } from "../data/localCanvasStorage";
 
 const createExcalidrawAPI = () =>
@@ -312,6 +317,110 @@ describe("LocalCanvases", () => {
         )?.appState?.viewBackgroundColor,
       ).toBe("#872bb7"),
     );
+  });
+
+  test("saving from the anonymous window adopts its existing drawing without adding a second canvas", async () => {
+    LocalCanvasStorage.detachActiveSession();
+    const api = createExcalidrawAPI();
+    vi.mocked(api.getAppState).mockReturnValue({
+      ...api.getAppState(),
+      viewBackgroundColor: "#805d16",
+    });
+    await LocalCanvasStorage.saveAnonymous({
+      elements: [],
+      appState: api.getAppState(),
+      files: {},
+    });
+    const before = await LocalCanvasStorage.list();
+    renderLocalCanvases(api);
+    fireEvent.click(screen.getByTitle("保存当前画布"));
+    await screen.findByText("已保存到本地画布。");
+    const active = LocalCanvasStorage.getActiveSessionId()!;
+    expect(before.map((canvas) => canvas.id)).toContain(active);
+    expect(
+      (await LocalCanvasStorage.list()).map((canvas) => canvas.id),
+    ).toEqual(before.map((canvas) => canvas.id));
+    expect(
+      (await LocalCanvasStorage.load(active))?.appState?.viewBackgroundColor,
+    ).toBe("#805d16");
+  });
+
+  test("removes and undoes a missing-body entry without opening it or losing its metadata", async () => {
+    const missing = await LocalCanvasStorage.create({ name: "仅存目录" });
+    const current = await LocalCanvasStorage.create({ name: "正在编辑" });
+    const migrationIssue = "旧画布缺少正文，已保留目录和原始记录。";
+    await canvasTransaction("readwrite", async (tx) => {
+      tx.objectStore(scenes).delete(missing.id);
+      tx.objectStore(directory).put({ ...missing, migrationIssue }, missing.id);
+    });
+    const api = createExcalidrawAPI();
+    renderLocalCanvases(api);
+    fireEvent.click(
+      within((await screen.findByTitle("仅存目录")).parentElement!).getByTitle(
+        "删除",
+      ),
+    );
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "删除画布",
+      }),
+    );
+    const undo = await screen.findByRole("button", { name: "撤销删除" });
+    expect(await LocalCanvasStorage.listDeleted()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: missing.id,
+          name: "仅存目录",
+          migrationIssue,
+        }),
+      ]),
+    );
+    fireEvent.click(undo);
+    await screen.findByTitle("仅存目录");
+    expect(await LocalCanvasStorage.list()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: missing.id,
+          name: "仅存目录",
+          migrationIssue,
+        }),
+      ]),
+    );
+    expect(LocalCanvasStorage.getActiveSessionId()).toBe(current.id);
+    expect(api.resetScene).not.toHaveBeenCalled();
+  });
+
+  test("can undo deletion of the current drawing when only a missing-body entry remains", async () => {
+    const broken = await LocalCanvasStorage.create({ name: "旧目录" });
+    await canvasTransaction("readwrite", async (tx) => {
+      tx.objectStore(scenes).delete(broken.id);
+      tx.objectStore(directory).put(
+        { ...broken, migrationIssue: "旧画布缺少正文" },
+        broken.id,
+      );
+    });
+    const original = await LocalCanvasStorage.create({ name: "当前健康原件" });
+    const api = createExcalidrawAPI();
+    renderLocalCanvases(api);
+    fireEvent.click(
+      within(
+        (await screen.findByTitle(original.name)).parentElement!,
+      ).getByTitle("删除"),
+    );
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "删除画布",
+      }),
+    );
+    const undo = await screen.findByRole("button", { name: "撤销删除" });
+    expect(LocalCanvasStorage.getActiveSessionId()).toBeNull();
+    expect(api.resetScene).toHaveBeenCalled();
+    expect(
+      (await LocalCanvasStorage.list()).map((canvas) => canvas.id),
+    ).toEqual([broken.id]);
+    fireEvent.click(undo);
+    await screen.findByTitle(original.name);
+    expect(await LocalCanvasStorage.load(original.id)).not.toBeNull();
   });
 
   test("offers to export readable content of a damaged legacy entry", async () => {

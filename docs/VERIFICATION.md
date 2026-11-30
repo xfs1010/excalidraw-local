@@ -9,17 +9,17 @@ Run the [acceptance matrix](../spec/capability-map.md) against an isolated local
 ```powershell
 npx --yes yarn@1.22.22 test:local-patches
 node --test excalidraw-app/tests/browser/canvas-migration.node-test.mjs excalidraw-app/tests/browser/canvas-database.node-test.mjs
-node --test --test-concurrency=1 excalidraw-app/tests/browser/local-windows.node-test.mjs excalidraw-app/tests/browser/local-conflicts.node-test.mjs excalidraw-app/tests/browser/share-canvas.node-test.mjs excalidraw-app/tests/browser/room-editing.node-test.mjs excalidraw-app/tests/browser/canvas-library.node-test.mjs
+node --test --test-concurrency=1 excalidraw-app/tests/browser/local-windows.node-test.mjs excalidraw-app/tests/browser/local-conflicts.node-test.mjs excalidraw-app/tests/browser/local-scene-exit.node-test.mjs excalidraw-app/tests/browser/share-canvas.node-test.mjs excalidraw-app/tests/browser/room-editing.node-test.mjs excalidraw-app/tests/browser/canvas-library.node-test.mjs
 $env:CANVAS_TEST_PROFILE = "upgraded"
-node --test --test-concurrency=1 excalidraw-app/tests/browser/local-windows.node-test.mjs excalidraw-app/tests/browser/local-conflicts.node-test.mjs excalidraw-app/tests/browser/share-canvas.node-test.mjs excalidraw-app/tests/browser/room-editing.node-test.mjs excalidraw-app/tests/browser/canvas-library.node-test.mjs
+node --test --test-concurrency=1 excalidraw-app/tests/browser/local-windows.node-test.mjs excalidraw-app/tests/browser/local-conflicts.node-test.mjs excalidraw-app/tests/browser/local-scene-exit.node-test.mjs excalidraw-app/tests/browser/share-canvas.node-test.mjs excalidraw-app/tests/browser/room-editing.node-test.mjs excalidraw-app/tests/browser/canvas-library.node-test.mjs
 Remove-Item Env:CANVAS_TEST_PROFILE
 ```
 
 The upgraded profile seeds the old two-database format, including an attachment. The separate old-client test edits a drawing in a running legacy browser while the candidate is waiting to migrate. The restart test interrupts the page during copying and compares preserved records and image data after reopening.
 
-The November 30, 2026 acceptance run exercised 21 browser cases for local windows, conflict recovery, sharing and the canvas list, plus nine room cases, on both fresh and upgraded profiles. Four independent browser storage cases covered the deployed legacy writer, interrupted migration, transaction abort and Chromium storage quota. Real desktop scroll-thumb dragging and mobile touch were exercised. The phone keyboard viewport was emulated. The native mobile IME and a physical screen reader were outside the run.
+On November 30, 2026, both fresh and upgraded profiles passed 25 browser cases covering local windows, conflict recovery, sharing, the canvas list and the browser’s reload prompt, plus nine collaboration cases each. Five additional storage cases covered a running legacy editor, interrupted migration, discovery of old anonymous drawings after tab closure, transaction abort and Chromium storage quota. Desktop scroll-thumb dragging and mobile touch were exercised in Chromium. The phone keyboard viewport was emulated. The native mobile IME and a physical screen reader were outside the run.
 
-The application test suite reported 2,820 passed, 47 skipped and one pending. Production bundle, type, lint, format and local patch checks are part of the maintenance gate. See the [task checklist](../tasks/todo.md) for the covered interactions.
+The application test suite reported 2,835 passed, 47 skipped and one pending. The production bundle, type, lint, format and local patch checks passed. A Chromium session using the production bundle reopened a drawing after a second window saved another canvas and verified the original rectangle’s dimensions. See the [task checklist](../tasks/todo.md) for the covered interactions.
 
 ## 2026-06-30 Local Canvas Cross-Tab Regression Fix
 

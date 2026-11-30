@@ -75,7 +75,7 @@ import {
   FileManager,
   updateStaleImageStatuses,
 } from "../data/FileManager";
-import { FileStatusStore } from "../data/fileStatusStore";
+import { fileStatusStore } from "../data/fileStatusStore";
 import { LocalData } from "../data/LocalData";
 import { LocalCanvasStorage } from "../data/localCanvasStorage";
 import {
@@ -166,6 +166,7 @@ class Collab extends PureComponent<CollabProps, CollabState> {
   idleTimeoutId: number | null;
 
   private socketInitializationTimer?: number;
+  private createdRoom = false;
   private lastBroadcastedOrReceivedSceneVersion: number = -1;
   private collaborators = new Map<SocketId, Collaborator>();
   private receivedVersions = new Map<string, number>();
@@ -190,7 +191,7 @@ class Collab extends PureComponent<CollabProps, CollabState> {
 
   private createFileManager = () =>
     new FileManager({
-      onFileStatusChange: FileStatusStore.updateStatuses.bind(FileStatusStore),
+      onFileStatusChange: fileStatusStore.updateStatuses.bind(fileStatusStore),
       getFiles: async (fileIds) => {
         const { roomId, roomKey } = this.portal;
         if (!roomId || !roomKey) {
@@ -339,12 +340,16 @@ class Collab extends PureComponent<CollabProps, CollabState> {
     this.destroySocketClient({ isUnload: true });
   };
 
+  private hasRoomScene = () =>
+    this.createdRoom || this.portal.socketInitialized;
+
   private beforeUnload = withBatchedUpdates((event: BeforeUnloadEvent) => {
     const elements = this.getSceneElementsIncludingDeleted();
     const syncableElements = getSyncableElements(elements);
 
     if (
       this.isCollaborating() &&
+      this.hasRoomScene() &&
       (this.fileManager.shouldPreventUnload(syncableElements) ||
         hasUnconfirmedRoomImages(elements) ||
         !isSavedToFirebase(this.portal, syncableElements))
@@ -476,9 +481,7 @@ class Collab extends PureComponent<CollabProps, CollabState> {
     if (!socket) {
       return true;
     }
-    // Waiting for an existing room is different from authoring an empty room.
-    // An uninitialized client has no authoritative scene to publish on exit.
-    if (this.portal.socketInitialized && !(await this.flushRoomForExit())) {
+    if (this.hasRoomScene() && !(await this.flushRoomForExit())) {
       if (
         this.portal.socket !== socket ||
         !confirmExit ||
@@ -569,6 +572,7 @@ class Collab extends PureComponent<CollabProps, CollabState> {
   };
 
   private destroySocketClient = (opts?: { isUnload: boolean }) => {
+    this.createdRoom = false;
     this.lastBroadcastedOrReceivedSceneVersion = -1;
     this.receivedVersions.clear();
     this.confirmedLocalVersions.clear();
@@ -729,6 +733,7 @@ class Collab extends PureComponent<CollabProps, CollabState> {
     }
     const socket = this.portal.socket;
 
+    this.createdRoom = !existingRoomLinkData;
     if (existingRoomLinkData) {
       // when joining existing room, don't merge it with current scene data
       this.excalidrawAPI.resetScene();
@@ -1041,6 +1046,10 @@ class Collab extends PureComponent<CollabProps, CollabState> {
               element.versionNonce ||
             incoming.get(element.id)!.version === element.version,
         );
+        // The editor can mutate these objects while the copy is encrypted.
+        for (const element of losing) {
+          preserved.set(element.id, element.versionNonce);
+        }
         await saveRoomRecovery(
           roomId,
           roomKey,
@@ -1051,9 +1060,6 @@ class Collab extends PureComponent<CollabProps, CollabState> {
           },
           losing,
         );
-        for (const element of losing) {
-          preserved.set(element.id, element.versionNonce);
-        }
         if (socket === this.portal.socket && needsConflictNotice) {
           this.setErrorDialog(
             "房间有新的修改。你之前编辑的版本已保存在本机，可在实时协作窗口下载恢复稿。",

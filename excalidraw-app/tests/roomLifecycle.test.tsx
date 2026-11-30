@@ -1,6 +1,11 @@
+import { webcrypto } from "node:crypto";
+
+import { fireEvent, screen } from "@testing-library/react";
 import { resolvablePromise, toBrandedType } from "@excalidraw/common";
+import { generateEncryptionKey } from "@excalidraw/excalidraw/data/encryption";
 import { syncInvalidIndices } from "@excalidraw/element";
 import { API } from "@excalidraw/excalidraw/tests/helpers/api";
+import { UI } from "@excalidraw/excalidraw/tests/helpers/ui";
 import { act, render, waitFor } from "@excalidraw/excalidraw/tests/test-utils";
 import { vi } from "vitest";
 
@@ -14,6 +19,15 @@ import { getSyncableElements } from "../data";
 import type { Socket } from "socket.io-client";
 
 const { h } = window;
+vi.mock("socket.io-client", () => ({
+  default: () => ({
+    close: vi.fn(),
+    on: vi.fn(),
+    once: vi.fn(),
+    off: vi.fn(),
+    emit: vi.fn(),
+  }),
+}));
 vi.mock("../../excalidraw-app/data/firebase.ts", () => {
   const loadFromFirebase = async () => null;
   const saveToFirebase = () => {};
@@ -39,6 +53,76 @@ vi.mock("../../excalidraw-app/data/firebase.ts", () => {
 describe("room lifecycle", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+  it("saves a host's edits when they exit before the first socket handshake", async () => {
+    vi.stubGlobal("crypto", webcrypto);
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const save = vi.spyOn(roomStorage, "saveToFirebase");
+    await render(<ExcalidrawApp />);
+    await waitFor(() => expect(h.state.isLoading).toBe(false));
+    const openDialog = () =>
+      fireEvent.click(
+        document.querySelector(
+          'button[title*="实时协作"], button[title*="collaboration" i]',
+        )!,
+      );
+    openDialog();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /开始会话|Start session/i }),
+    );
+    const exit = { name: /结束会话|Stop session/i };
+    await screen.findByRole("button", exit);
+    const collab = window.collab;
+    expect(collab.portal.socketInitialized).toBe(false);
+    fireEvent.click(document.querySelector(".Modal__background")!);
+    const addedId = UI.createElement("rectangle", { x: 400, y: 250 }).id;
+    openDialog();
+    fireEvent.click(await screen.findByRole("button", exit));
+    await waitFor(() => expect(collab.portal.socket).toBeNull());
+    expect(save.mock.calls.at(-1)?.[1].map((e) => e.id)).toContain(addedId);
+  });
+
+  it("preserves an in-place edit made while its prior version is being encrypted", async () => {
+    vi.stubGlobal("crypto", webcrypto);
+    await render(<ExcalidrawApp />);
+    await waitFor(() => expect(h.state.isLoading).toBe(false));
+    const collab = window.collab;
+    API.updateScene({
+      elements: syncInvalidIndices([
+        API.createElement({ type: "rectangle", id: "losing-shape", x: 25 }),
+      ]),
+    });
+    const roomId = "in-place-edit";
+    const roomKey = await generateEncryptionKey();
+    Object.assign(collab.portal, { socket: {}, roomId, roomKey });
+    try {
+      await act(async () => {
+        const [current] = collab.getSceneElementsIncludingDeleted();
+        const remote = {
+          ...current,
+          x: 80,
+          version: current.version + 10,
+          versionNonce: current.versionNonce + 1,
+        };
+        // eslint-disable-next-line dot-notation -- deliver a socket scene before its first await
+        const receiving = collab["receiveRoomScene"](
+          toBrandedType<readonly RemoteExcalidrawElement[]>([remote]),
+        );
+        API.updateElement(current, { x: 55 });
+        await receiving;
+      });
+      expect(collab.getSceneElementsIncludingDeleted()[0].x).toBe(80);
+      const copies = await recovery.listRoomRecovery(roomId);
+      const scenes = await Promise.all(
+        copies.map(({ id }) => recovery.loadRoomRecovery(roomId, roomKey, id)),
+      );
+      expect(scenes.map((scene) => scene.elements[0].x).sort()).toEqual([
+        25, 55,
+      ]);
+    } finally {
+      collab.portal.socket = null;
+    }
   });
   it.each([0, 30])(
     "keeps a room with an image placeholder open (size=%s)",
@@ -140,7 +224,17 @@ describe("room lifecycle", () => {
       });
     });
     expect(collab.portal.socketInitialized).toBe(false);
-    collab.portal.socket = null;
+    vi.spyOn(collab, "isCollaborating").mockReturnValue(true);
+    vi.spyOn(roomStorage, "isSavedToFirebase").mockReturnValue(false);
+    const save = vi.spyOn(roomStorage, "saveToFirebase");
+    Object.assign(collab.portal.socket!, { close: vi.fn() });
+    const unload = new Event("beforeunload", { cancelable: true });
+    await act(async () => {
+      window.dispatchEvent(unload);
+      expect(unload.defaultPrevented).toBe(false);
+      expect(await collab.stopCollaboration(false)).toBe(true);
+    });
+    expect(save).not.toHaveBeenCalled();
   });
 
   it("can leave an offline room after explicitly preserving the complete local scene", async () => {

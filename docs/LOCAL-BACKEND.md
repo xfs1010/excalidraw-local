@@ -70,7 +70,7 @@ The Compose stack remains anonymous-only. Do not add login, OAuth, OIDC, JWT, ba
 ## How To Use The Running App
 
 1. Open `http://localhost:3000`.
-2. Open the local canvas sidebar. Use `新建` for a blank drawing, `保存` to save the current drawing, and `另存为` to create a separate local copy. Search by title or scroll the list. On a phone, open the row menu to rename or delete a canvas.
+2. Open the local canvas sidebar. Use `新建` for a blank drawing, `保存` to save the current drawing, and `另存为` to create a separate local copy. After drawing on an unnamed canvas, you can close the tab and find the saved drawing under `未命名画布` in the same browser’s local canvas list. Saving from that tab keeps the same entry. Search by title or scroll the list. On a phone, open the row menu to rename or delete a canvas.
 3. Confirm a rename or delete in its dialog. Cancel, Escape and clicking the backdrop dismiss the dialog. Undo a deletion or open `最近删除` to restore the original canvas and its images. Deleted canvases remain in browser storage.
 4. When a save fails, keep the editor open and retry or export the drawing with its images. For concurrent local edits, the first commit remains on the original and the other window can continue from its recovery copy.
 

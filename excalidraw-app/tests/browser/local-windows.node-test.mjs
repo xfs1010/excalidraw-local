@@ -98,6 +98,12 @@ const copyScene = async (page) => {
   });
 };
 
+const waitForAnonymousCommit = (page) =>
+  page.evaluate(async () => {
+    const { LocalCanvasStorage } = await import("/data/localCanvasStorage.ts");
+    await LocalCanvasStorage.flushAnonymous();
+  });
+
 const pasteImage = async (page) => {
   await page
     .locator("canvas.interactive")
@@ -501,6 +507,119 @@ test("W1 anonymous windows restore their own work after reload", async (t) => {
     assert.deepEqual(await copyScene(page), expected[index]);
   }
 });
+
+test("closed anonymous windows can each be opened from the library without adopting a live window", async (t) => {
+  const context = await newContext(t);
+  const a = await context.newPage();
+  await a.goto(base);
+  await a.locator(".welcome-screen-center").waitFor();
+  await draw(a, "rectangle", 350);
+  const original = await copyScene(a);
+  assert.deepEqual(
+    original.map((item) => item.type),
+    ["rectangle"],
+  );
+  const b = await context.newPage();
+  await b.goto(base);
+  await b.locator(".welcome-screen-center").waitFor();
+  await draw(b, "ellipse", 520);
+  const other = await copyScene(b);
+  assert.deepEqual(
+    other.map((item) => item.type),
+    ["ellipse"],
+  );
+  await a.close();
+  const reader = await openPage(context);
+  const first = reader.getByTitle("未命名画布", { exact: true });
+  await first.click();
+  assert.deepEqual(await copyScene(reader), original);
+  // Opening a recovered row changes the browser's last named selection.
+  // It must not displace the still-open anonymous window on its next reload.
+  await b.reload();
+  await b.getByTestId("toolbar-selection").waitFor();
+  assert.deepEqual(await copyScene(b), other);
+  await b.close();
+  await reader.getByTitle("未命名画布 2", { exact: true }).click();
+  assert.deepEqual(await copyScene(reader), other);
+  assert.equal(
+    await reader
+      .locator(".local-canvases__name")
+      .filter({ hasText: /^未命名画布/ })
+      .count(),
+    2,
+  );
+});
+
+for (const webLocks of [true, false]) {
+  test(`duplicating an anonymous tab branches on edit and retains a failed write's previous commit (Web Locks: ${webLocks})`, async (t) => {
+    const context = await newContext(t);
+    if (!webLocks) {
+      await context.addInitScript(() =>
+        Object.defineProperty(navigator, "locks", { value: undefined }),
+      );
+    }
+    const a = await context.newPage();
+    await a.goto(base);
+    await a.locator(".welcome-screen-center").waitFor();
+    await draw(a, "rectangle", 350);
+    const original = await copyScene(a);
+    await waitForAnonymousCommit(a);
+    const opened = context.waitForEvent("page");
+    await a.evaluate(() => window.open(location.href, "_blank"));
+    const b = await opened;
+    await b.getByTestId("toolbar-selection").waitFor();
+    assert.deepEqual(await copyScene(b), original);
+    await draw(b, "diamond", 520);
+    const copy = await copyScene(b);
+    assert.equal(copy.length, 2);
+    await a.reload();
+    await a.getByTestId("toolbar-selection").waitFor();
+    assert.deepEqual(await copyScene(a), original);
+    await draw(a, "ellipse", 610);
+    const lastComplete = await copyScene(a);
+    assert.deepEqual(lastComplete.map((element) => element.type).sort(), [
+      "ellipse",
+      "rectangle",
+    ]);
+    await waitForAnonymousCommit(a);
+    assert.deepEqual(
+      (await inspectLocalScene(a, "未命名画布")).elements
+        .filter((el) => !el.isDeleted)
+        .map((el) => el.id),
+      lastComplete.map((el) => el.id),
+    );
+    await a.evaluate(() => {
+      for (const method of ["add", "put"]) {
+        const original = IDBObjectStore.prototype[method];
+        IDBObjectStore.prototype[method] = function (...args) {
+          if (this.name === "scenes") {
+            throw new DOMException("full", "QuotaExceededError");
+          }
+          return original.apply(this, args);
+        };
+      }
+    });
+    await draw(a, "diamond", 710);
+    await a
+      .getByText(/当前草稿尚未保存/)
+      .first()
+      .waitFor();
+    await a.close();
+    await b.close();
+    const reader = await openPage(context);
+    await reader.getByTitle("未命名画布", { exact: true }).click();
+    assert.deepEqual(await copyScene(reader), lastComplete);
+    await reader.getByTitle("未命名画布 2", { exact: true }).click();
+    assert.deepEqual(await copyScene(reader), copy);
+    assert.equal(
+      await reader
+        .locator(".local-canvases__name")
+        .filter({ hasText: /^未命名画布/ })
+        .count(),
+      2,
+    );
+  });
+}
 
 test("W3 opening a stored scene that renders empty does not erase its original elements", async (t) => {
   const context = await newContext(t);

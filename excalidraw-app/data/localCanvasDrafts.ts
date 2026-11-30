@@ -1,10 +1,11 @@
-import isEqual from "lodash/isEqual";
 import {
-  cleanAppStateForExport,
-  getDefaultAppState,
-} from "@excalidraw/excalidraw/appState";
-
-import { canvasTransaction, readRequest } from "./localCanvasDatabase";
+  canvasTransaction,
+  directory,
+  insertCanvas,
+  readRequest,
+  scenes,
+  sameDocument,
+} from "./localCanvasDatabase";
 
 import type { LocalCanvasData, LocalCanvasId } from "./localCanvasStorage";
 
@@ -23,12 +24,96 @@ const latestEdits = new Map<string, LocalCanvasId>();
 const slotName = (id: LocalCanvasId | null) =>
   `excalidraw-window-draft:${id || "anonymous"}`;
 
-export const persistWindowDraft = async (draft: WindowDraft) => {
+export const rememberAnonymousId = (id: LocalCanvasId) =>
+  sessionStorage.setItem(slotName(null), `canvas:${id}`);
+
+const anonymousOwners = new Map<LocalCanvasId, () => void>();
+export const forgetAnonymousId = () => {
+  sessionStorage.removeItem(slotName(null));
+  for (const release of anonymousOwners.values()) {
+    release();
+  }
+};
+
+export const readAnonymousId = async (): Promise<LocalCanvasId | null> => {
+  const pointer = sessionStorage.getItem(slotName(null));
+  if (!pointer) {
+    return null;
+  }
+  if (pointer.startsWith("canvas:")) {
+    return pointer.slice("canvas:".length) as LocalCanvasId;
+  }
+  return canvasTransaction(
+    "readonly",
+    async (tx) =>
+      (await readRequest(tx.objectStore("drafts").get(pointer)))
+        ?.anonymousCanvasId ?? null,
+    ["drafts"],
+  );
+};
+
+// A duplicate can inherit the pointer but must branch on its first edit.
+// An ordinary reload can reacquire the original's released browser lock.
+export const ownAnonymousRecord = async (
+  id: LocalCanvasId,
+  created = false,
+) => {
+  if (anonymousOwners.has(id)) {
+    return true;
+  }
+  if (!navigator.locks) {
+    // A copied session starts a navigation. Retain that distinction across
+    // reloads until its first edit commits a new id. Ordinary reloads keep
+    // updating their original with the same revision check as named canvases.
+    const forkKey = "excalidraw-anonymous-inherited";
+    const navigation = performance.getEntriesByType?.("navigation")[0] as
+      | PerformanceNavigationTiming
+      | undefined;
+    if (created) {
+      sessionStorage.removeItem(forkKey);
+    } else if (
+      navigation?.type !== "reload" ||
+      sessionStorage.getItem(forkKey) === id
+    ) {
+      sessionStorage.setItem(forkKey, id);
+      return false;
+    }
+    anonymousOwners.set(id, () => anonymousOwners.delete(id));
+    return true;
+  }
+  return new Promise<boolean>((resolve, reject) => {
+    navigator.locks
+      .request(
+        `excalidraw-anonymous:${id}`,
+        { ifAvailable: true },
+        async (lock) => {
+          if (!lock) {
+            resolve(false);
+            return;
+          }
+          await new Promise<void>((done) => {
+            const release = () => {
+              anonymousOwners.delete(id);
+              window.removeEventListener("pagehide", release);
+              done();
+            };
+            anonymousOwners.set(id, release);
+            window.addEventListener("pagehide", release, { once: true });
+            resolve(true);
+          });
+        },
+      )
+      .catch(reject);
+  });
+};
+
+export const persistWindowDraft = async (
+  draft: WindowDraft & { canvasId: LocalCanvasId },
+) => {
   const slot = slotName(draft.canvasId);
   const key = ownSlots.get(slot) || `${slot}:${draft.copyId}`;
   ownSlots.set(slot, key);
   latestEdits.set(slot, draft.copyId);
-  sessionStorage.setItem(slot, key);
   await canvasTransaction(
     "readwrite",
     async (tx) => {
@@ -36,10 +121,13 @@ export const persistWindowDraft = async (draft: WindowDraft) => {
     },
     ["drafts"],
   );
+  if (latestEdits.get(slot) === draft.copyId) {
+    sessionStorage.setItem(slot, key);
+  }
 };
 
 export const readWindowDraft = async (
-  id: LocalCanvasId | null,
+  id: LocalCanvasId,
 ): Promise<WindowDraft | null> => {
   const key = sessionStorage.getItem(slotName(id));
   if (!key) {
@@ -56,9 +144,6 @@ export const readWindowDraft = async (
 // The old singleton could still be edited after its first named copy. Adopt the
 // data once under a window slot, keeping the original legacy storage intact.
 export const claimLegacyDraft = async (draft: WindowDraft) => {
-  const slot = slotName(null);
-  const key = draft.copyId;
-  sessionStorage.setItem(slot, key);
   const claimed = await canvasTransaction(
     "readwrite",
     async (tx) => {
@@ -80,20 +165,17 @@ export const claimLegacyDraft = async (draft: WindowDraft) => {
         };
       });
       if (!alreadyNamed) {
-        await readRequest(drafts.put(draft, key));
+        await insertCanvas(tx, draft.copyId, draft.data);
       }
       await readRequest(drafts.put(true, migrated));
       return !alreadyNamed;
     },
-    ["drafts", "scenes"],
+    ["drafts", scenes, directory],
   );
   if (claimed) {
-    ownSlots.set(slot, key);
-    latestEdits.set(slot, key);
+    rememberAnonymousId(draft.copyId);
+    await ownAnonymousRecord(draft.copyId, true);
     return draft;
-  }
-  if (sessionStorage.getItem(slot) === key) {
-    sessionStorage.removeItem(slot);
   }
   return null;
 };
@@ -131,18 +213,3 @@ export const clearWindowDraft = async (
     ownSlots.delete(slot);
   }
 };
-
-const defaultDocumentState = cleanAppStateForExport(getDefaultAppState());
-const documentSettings = (data: LocalCanvasData) => ({
-  ...defaultDocumentState,
-  ...cleanAppStateForExport(data.appState ?? {}),
-});
-
-export const sameDocument = (
-  a: LocalCanvasData | undefined,
-  b: LocalCanvasData,
-) =>
-  !!a &&
-  isEqual(a.elements ?? [], b.elements ?? []) &&
-  isEqual(documentSettings(a), documentSettings(b)) &&
-  isEqual(a.files ?? {}, b.files ?? {});

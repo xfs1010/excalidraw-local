@@ -1,14 +1,24 @@
 import isEqual from "lodash/isEqual";
+import { getSceneVersion } from "@excalidraw/element";
+import {
+  cleanAppStateForExport,
+  getDefaultAppState,
+} from "@excalidraw/excalidraw/appState";
+
+import type { ExcalidrawElement } from "@excalidraw/element/types";
 
 import { STORAGE_KEYS } from "../app_constants";
 
 import type {
   LocalCanvasData,
+  LocalCanvasId,
   LocalCanvasMetadata,
 } from "./localCanvasStorage";
+import type { WindowDraft } from "./localCanvasDrafts";
 
 export const directory = "directory";
 export const scenes = "scenes";
+export const DEFAULT_LOCAL_CANVAS_NAME = "未命名画布";
 const progress = "migration";
 const archive = "original";
 let opening: Promise<IDBDatabase> | undefined;
@@ -49,7 +59,7 @@ const transact = async <T>(
 const openArchive = (kind: "metadata" | "data") =>
   new Promise<IDBDatabase>((resolve, reject) => {
     const name = `${STORAGE_KEYS.IDB_LOCAL_CANVASES}-${kind}`;
-    const request = indexedDB.open(`${name}-db`, 2);
+    const request = indexedDB.open(`${name}-db`, kind === "metadata" ? 3 : 2);
     let blocked = false;
     request.onblocked = () => {
       blocked = true;
@@ -57,7 +67,10 @@ const openArchive = (kind: "metadata" | "data") =>
         new Error("请关闭或刷新旧版画布窗口，再重试。原画布仍保存在本机。"),
       );
     };
-    request.onupgradeneeded = () => {
+    request.onupgradeneeded = (event) => {
+      if (event.oldVersion >= 2) {
+        return;
+      }
       const db = request.result;
       if (db.objectStoreNames.contains(name)) {
         request.transaction!.objectStore(name).name = archive;
@@ -85,6 +98,107 @@ const openArchive = (kind: "metadata" | "data") =>
 
 const fromArchive = (db: IDBDatabase) =>
   db.transaction(archive).objectStore(archive);
+
+export const insertCanvas = async (
+  tx: IDBTransaction,
+  id: LocalCanvasId,
+  data: LocalCanvasData,
+  name?: string,
+) => {
+  const records = tx.objectStore(directory);
+  let title = name?.trim();
+  if (!title || title === DEFAULT_LOCAL_CANVAS_NAME) {
+    const all: LocalCanvasMetadata[] = await readRequest(records.getAll());
+    const names = new Set(
+      all.filter((item) => !item.deleted).map((item) => item.name),
+    );
+    let number = 1;
+    do {
+      title =
+        number === 1
+          ? DEFAULT_LOCAL_CANVAS_NAME
+          : `${DEFAULT_LOCAL_CANVAS_NAME} ${number}`;
+      number++;
+    } while (names.has(title));
+  }
+  const now = Date.now();
+  const entry: LocalCanvasMetadata = {
+    id,
+    name: title,
+    created: now,
+    updated: now,
+    lastOpened: now,
+    sceneVersion: getSceneVersion(
+      (data.elements || []) as readonly ExcalidrawElement[],
+    ),
+    revision: 1,
+  };
+  records.add(entry, id);
+  tx.objectStore(scenes).add(data, id);
+  return entry;
+};
+
+const defaultDocumentState = cleanAppStateForExport(getDefaultAppState());
+const documentSettings = (data: LocalCanvasData) => ({
+  ...defaultDocumentState,
+  ...cleanAppStateForExport(data.appState ?? {}),
+});
+
+// Retrieving a legacy image updates its timestamp without changing its bytes.
+const fileContents = (data: LocalCanvasData) =>
+  Object.fromEntries(
+    Object.entries(data.files ?? {}).map(([id, file]) => [
+      id,
+      { ...file, lastRetrieved: undefined },
+    ]),
+  );
+
+export const sameDocument = (
+  a: LocalCanvasData | undefined,
+  b: LocalCanvasData,
+) =>
+  !!a &&
+  isEqual(a.elements ?? [], b.elements ?? []) &&
+  isEqual(documentSettings(a), documentSettings(b)) &&
+  (a.files === b.files || isEqual(fileContents(a), fileContents(b)));
+// v2 kept anonymous documents under tab-only pointers. Migrate even rows
+// whose tab was closed, retaining a small alias for pages reloaded mid-upgrade.
+const indexAnonymousDrafts = async (db: IDBDatabase) => {
+  await transact(
+    db,
+    [directory, scenes, "drafts", progress],
+    "readwrite",
+    async (tx) => {
+      const checkpoints = tx.objectStore(progress);
+      if (await readRequest(checkpoints.get(["anonymous-directory"]))) {
+        return;
+      }
+      const drafts = tx.objectStore("drafts");
+      for (const key of await readRequest(drafts.getAllKeys())) {
+        const draft: WindowDraft = await readRequest(drafts.get(key));
+        if (draft?.canvasId !== null || !draft.data || !draft.copyId) {
+          continue;
+        }
+        let id = draft.copyId;
+        const existing = await readRequest(tx.objectStore(directory).get(id));
+        if (
+          existing &&
+          !sameDocument(
+            await readRequest(tx.objectStore(scenes).get(id)),
+            draft.data,
+          )
+        ) {
+          id = `anonymous:${key}` as LocalCanvasId;
+        }
+        if (id !== draft.copyId || !existing) {
+          await insertCanvas(tx, id, draft.data);
+        }
+        drafts.put({ anonymousCanvasId: id }, key);
+      }
+      checkpoints.put(true, ["anonymous-directory"]);
+    },
+  );
+};
 
 const migrate = async (db: IDBDatabase, oldData: IDBDatabase) => {
   if (
@@ -174,6 +288,7 @@ const openDatabase = async () => {
     const db = await openArchive("metadata");
     try {
       await migrate(db, oldData);
+      await indexAnonymousDrafts(db);
       return db;
     } catch (error) {
       db.close();
