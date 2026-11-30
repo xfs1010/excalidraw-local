@@ -1,6 +1,6 @@
 services:
   app:
-    image: xfs1010/excalidraw-local-app:${EXCALIDRAW_IMAGE_TAG:-official-4ce70b8-selfhosted-hubproxy3}
+    image: xfs1010/excalidraw-local-app:${EXCALIDRAW_IMAGE_TAG:-official-a0d99e719-selfhosted-ba20aff9d}
     environment:
       EXCALIDRAW_PUBLIC_ORIGIN: ${EXCALIDRAW_PUBLIC_ORIGIN:-}
       EXCALIDRAW_LOCAL_STORAGE_BACKEND_URL: ${EXCALIDRAW_LOCAL_STORAGE_BACKEND_URL:-}
@@ -21,7 +21,7 @@ services:
     restart: unless-stopped
 
   local-store:
-    image: xfs1010/excalidraw-local-store:${EXCALIDRAW_IMAGE_TAG:-official-4ce70b8-selfhosted-hubproxy3}
+    image: xfs1010/excalidraw-local-store:${EXCALIDRAW_IMAGE_TAG:-official-a0d99e719-selfhosted-ba20aff9d}
     environment:
       HOST: 0.0.0.0
       PORT: 8081
@@ -42,7 +42,7 @@ services:
     restart: unless-stopped
 
   room:
-    image: xfs1010/excalidraw-local-room:${EXCALIDRAW_IMAGE_TAG:-official-4ce70b8-selfhosted-hubproxy3}
+    image: xfs1010/excalidraw-local-room:${EXCALIDRAW_IMAGE_TAG:-official-a0d99e719-selfhosted-ba20aff9d}
     environment:
       PORT: 80
       CORS_ORIGIN: ${EXCALIDRAW_PUBLIC_ORIGIN:-http://localhost:3000}

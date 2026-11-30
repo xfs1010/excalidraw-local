@@ -48,13 +48,21 @@ test("local stack publishes browser-facing services on loopback only", () => {
 });
 
 test("hub stack uses published images without host-exposing backend ports", () => {
-  for (const image of [
+  const images = [
+    ...hubCompose.matchAll(
+      /image: (\S+):\$\{EXCALIDRAW_IMAGE_TAG:-([^}\s]+)\}/g,
+    ),
+  ];
+  assert.deepEqual(images.map(([, image]) => image).sort(), [
     "xfs1010/excalidraw-local-app",
-    "xfs1010/excalidraw-local-store",
     "xfs1010/excalidraw-local-room",
-  ]) {
-    assert.match(hubCompose, new RegExp(`image: ${image}:`));
-  }
+    "xfs1010/excalidraw-local-store",
+  ]);
+  assert.equal(
+    new Set(images.map(([, , tag]) => tag)).size,
+    1,
+    "all Hub services must use the same default image tag",
+  );
 
   assert.doesNotMatch(hubCompose, /\bbuild:/);
   assert.match(

@@ -4,37 +4,20 @@ This path runs the self-hosted stack from prebuilt Docker Hub images. It does no
 
 ## Images
 
-The default tag is `official-4ce70b8-selfhosted-hubproxy3`.
-
-The multi-canvas recovery update uses `official-a0d99e719-selfhosted-ba20aff9d` for all three images. To select it, set the tag before pulling and starting the stack:
-
-```bash
-export EXCALIDRAW_IMAGE_TAG=official-a0d99e719-selfhosted-ba20aff9d
-docker compose -f docker-compose.hub.yml pull
-docker compose -f docker-compose.hub.yml up -d
-```
-
-For later starts, record the same `EXCALIDRAW_IMAGE_TAG` in the stack's `.env` file.
+All three images default to the multi-canvas recovery release, `official-a0d99e719-selfhosted-ba20aff9d`. A fresh setup can pull and start the stack without a `.env` file.
 
 | Service | Image |
 | --- | --- |
-| `app` | `xfs1010/excalidraw-local-app:official-4ce70b8-selfhosted-hubproxy3` |
-| `local-store` | `xfs1010/excalidraw-local-store:official-4ce70b8-selfhosted-hubproxy3` |
-| `room` | `xfs1010/excalidraw-local-room:official-4ce70b8-selfhosted-hubproxy3` |
+| `app` | `xfs1010/excalidraw-local-app:official-a0d99e719-selfhosted-ba20aff9d` |
+| `local-store` | `xfs1010/excalidraw-local-store:official-a0d99e719-selfhosted-ba20aff9d` |
+| `room` | `xfs1010/excalidraw-local-room:official-a0d99e719-selfhosted-ba20aff9d` |
 
-Before replacing an existing tag, keep a backup tag for rollback:
-
-```bash
-docker tag \
-  xfs1010/excalidraw-local-app:official-4ce70b8-selfhosted-hubproxy3 \
-  xfs1010/excalidraw-local-app:official-4ce70b8-selfhosted-hubproxy3-backup-YYYYMMDDHHMMSS
-```
-
-Build and publish the app image from this repository root:
+When publishing a new stack release, assign the same new tag to all three images. Build and publish the app image from this repository root:
 
 ```bash
-docker build -t xfs1010/excalidraw-local-app:official-4ce70b8-selfhosted-hubproxy3 .
-docker push xfs1010/excalidraw-local-app:official-4ce70b8-selfhosted-hubproxy3
+tag=YOUR_NEW_RELEASE_TAG
+docker build -t "xfs1010/excalidraw-local-app:$tag" .
+docker push "xfs1010/excalidraw-local-app:$tag"
 ```
 
 The `app` image serves the frontend and reverse-proxies:
@@ -76,6 +59,8 @@ http://SERVER:3000
 Only the `app` port is published by default. `local-store` and `room` stay on the private Compose network.
 
 ## Optional Runtime Overrides
+
+An existing `EXCALIDRAW_IMAGE_TAG` setting in the shell or `.env` overrides the default for all three services. Remove the setting to follow the Compose default, or keep an explicit tag to pin the stack.
 
 Copy the example env file if the server is behind a reverse proxy or needs a different bind address:
 
