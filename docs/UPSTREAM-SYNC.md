@@ -5,7 +5,7 @@ This repository is maintained as a small local patch stack on top of the officia
 ## Remotes
 
 - `upstream`: `https://github.com/excalidraw/excalidraw.git`
-- `origin`: reserved for the maintainer fork. Add it after creating your fork.
+- `origin`: the maintainer fork at `https://github.com/xfs1010/excalidraw-local.git`.
 
 `upstream` has its push URL set to `DISABLED` locally so accidental pushes target the fork remote, not the official repository.
 
@@ -17,14 +17,20 @@ This repository is maintained as a small local patch stack on top of the officia
 ## Sync Routine
 
 ```powershell
-git fetch upstream
+git fetch origin
+git fetch upstream master
 git checkout master
 git merge --ff-only upstream/master
 git checkout local/self-hosted
-git rebase master
+git merge --ff-only origin/local/self-hosted
+git merge master
+yarn install --frozen-lockfile
+yarn test:local-patches
+yarn test:app excalidraw-app/tests/LocalCanvases.test.tsx --watch=false
+yarn test:typecheck
 ```
 
-If you prefer release tags for a production line, replace `upstream/master` with the selected upstream tag and rebase `local/self-hosted` onto that tag.
+Merging preserves the published maintenance branch history. Verify that `git merge-base --is-ancestor upstream/master HEAD` succeeds after syncing.
 
 ## Conflict Expectations
 
@@ -35,4 +41,4 @@ Keep conflicts concentrated in these owned integration surfaces:
 - direct app-shell wiring for local storage and multi-canvas UI
 - `services/local-store`
 
-When a rebase touches broader official files, document the reason in `docs/PATCH-STACK.md`.
+When a merge touches broader official files, document the reason in `docs/PATCH-STACK.md`.
