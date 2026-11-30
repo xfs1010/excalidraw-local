@@ -1,6 +1,7 @@
 import { CaptureUpdateAction } from "@excalidraw/excalidraw";
 import { trackEvent } from "@excalidraw/excalidraw/analytics";
 import { encryptData } from "@excalidraw/excalidraw/data/encryption";
+import { t } from "@excalidraw/excalidraw/i18n";
 import { newElementWith } from "@excalidraw/element";
 import throttle from "lodash.throttle";
 
@@ -41,8 +42,16 @@ class Portal {
 
     // Initialize socket listeners
     this.socket.on("init-room", () => {
-      if (this.socket) {
-        this.socket.emit("join-room", this.roomId);
+      if (this.socket === socket) {
+        socket.emit("join-room", id);
+        if (this.socketInitialized) {
+          this.broadcastScene(
+            WS_SUBTYPES.UPDATE,
+            this.collab.getSceneElementsIncludingDeleted(),
+            true,
+          );
+          this.collab.queueSaveToFirebase();
+        }
         trackEvent("share", "room joined");
       }
     });
@@ -64,7 +73,8 @@ class Portal {
     if (!this.socket) {
       return;
     }
-    this.queueFileUpload.flush();
+    this.queueFileUpload.cancel();
+    this.uploading = null;
     this.socket.close();
     this.socket = null;
     this.roomId = null;
@@ -88,33 +98,64 @@ class Portal {
     roomId?: string,
   ) {
     if (this.isOpen()) {
+      const socket = this.socket;
+      const targetRoom = roomId ?? this.roomId;
       const json = JSON.stringify(data);
       const encoded = new TextEncoder().encode(json);
       const { encryptedBuffer, iv } = await encryptData(this.roomKey!, encoded);
 
-      this.socket?.emit(
+      if (socket !== this.socket) {
+        return;
+      }
+      socket?.emit(
         volatile ? WS_EVENTS.SERVER_VOLATILE : WS_EVENTS.SERVER,
-        roomId ?? this.roomId,
+        targetRoom,
         encryptedBuffer,
         iv,
       );
     }
   }
 
-  queueFileUpload = throttle(async () => {
+  private uploading: Promise<boolean> | null = null;
+
+  uploadFiles = () => {
+    if (this.uploading) {
+      return this.uploading;
+    }
+    const pending = this.saveCurrentFiles().finally(() => {
+      if (this.uploading === pending) {
+        this.uploading = null;
+      }
+    });
+    this.uploading = pending;
+    return pending;
+  };
+
+  queueFileUpload = throttle(() => this.uploadFiles(), FILE_UPLOAD_TIMEOUT);
+
+  private saveCurrentFiles = async () => {
+    const socket = this.socket;
+    const fileManager = this.collab.fileManager;
     try {
-      await this.collab.fileManager.saveFiles({
+      const { erroredFiles } = await fileManager.saveFiles({
         elements: this.collab.excalidrawAPI.getSceneElementsIncludingDeleted(),
         files: this.collab.excalidrawAPI.getFiles(),
       });
+      if (socket !== this.socket) {
+        return false;
+      }
+      if (erroredFiles.size) {
+        throw new Error(t("errors.collabSaveFailed"));
+      }
     } catch (error: any) {
-      if (error.name !== "AbortError") {
+      if (error.name !== "AbortError" && socket === this.socket) {
         this.collab.excalidrawAPI.updateScene({
           appState: {
             errorMessage: error.message,
           },
         });
       }
+      return false;
     }
 
     let isChanged = false;
@@ -137,7 +178,8 @@ class Portal {
         captureUpdate: CaptureUpdateAction.NEVER,
       });
     }
-  }, FILE_UPLOAD_TIMEOUT);
+    return true;
+  };
 
   broadcastScene = async (
     updateType: WS_SUBTYPES.INIT | WS_SUBTYPES.UPDATE,

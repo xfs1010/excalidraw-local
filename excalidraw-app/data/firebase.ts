@@ -142,15 +142,36 @@ const decryptElements = async (
 };
 
 class FirebaseSceneVersionCache {
-  private static cache = new WeakMap<Socket, number>();
-  static get = (socket: Socket) => {
-    return FirebaseSceneVersionCache.cache.get(socket);
+  private static cache = new WeakMap<
+    Socket,
+    Pick<ExcalidrawElement, "id" | "version" | "versionNonce">[]
+  >();
+  static matches = (socket: Socket, elements: readonly ExcalidrawElement[]) => {
+    const saved = FirebaseSceneVersionCache.cache.get(socket);
+    return (
+      saved?.length === elements.length &&
+      saved.every((item, index) => {
+        const element = elements[index];
+        return (
+          item.id === element.id &&
+          item.version === element.version &&
+          item.versionNonce === element.versionNonce
+        );
+      })
+    );
   };
   static set = (
     socket: Socket,
     elements: readonly SyncableExcalidrawElement[],
   ) => {
-    FirebaseSceneVersionCache.cache.set(socket, getSceneVersion(elements));
+    FirebaseSceneVersionCache.cache.set(
+      socket,
+      elements.map(({ id, version, versionNonce }) => ({
+        id,
+        version,
+        versionNonce,
+      })),
+    );
   };
 }
 
@@ -159,9 +180,7 @@ export const isSavedToFirebase = (
   elements: readonly ExcalidrawElement[],
 ): boolean => {
   if (portal.socket && portal.roomId && portal.roomKey) {
-    const sceneVersion = getSceneVersion(elements);
-
-    return FirebaseSceneVersionCache.get(portal.socket) === sceneVersion;
+    return FirebaseSceneVersionCache.matches(portal.socket, elements);
   }
   // if no room exists, consider the room saved so that we don't unnecessarily
   // prevent unload (there's nothing we could do at that point anyway)

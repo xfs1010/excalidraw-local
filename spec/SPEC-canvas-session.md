@@ -1,6 +1,6 @@
 # 窗口归属、切换和保存 · V1
 
-模块 `canvas-session`，待评审。每个窗口应能回答「我正在编辑哪一张、我从哪个版本开始、我还有什么没保存」。依赖[本地数据与迁移](SPEC-canvas-store.md)，工程约定及 W1–W4、C4 见[整体验收](capability-map.md)。
+模块 `canvas-session`，已确认。每个窗口应能回答「我正在编辑哪一张、我从哪个版本开始、我还有什么没保存」。依赖[本地数据与迁移](SPEC-canvas-store.md)，工程约定及 W1–W4、C4 见[整体验收](capability-map.md)。
 
 ## 身份与操作归属
 

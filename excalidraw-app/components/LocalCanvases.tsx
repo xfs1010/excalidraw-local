@@ -1,10 +1,6 @@
 import { CaptureUpdateAction } from "@excalidraw/excalidraw";
 import {
-  LoadIcon,
   PlusIcon,
-  TrashIcon,
-  file as fileIcon,
-  pencilIcon,
   save as saveIcon,
   saveAs as saveAsIcon,
 } from "@excalidraw/excalidraw/components/icons";
@@ -12,7 +8,10 @@ import {
   restoreAppState,
   restoreElements,
 } from "@excalidraw/excalidraw/data/restore";
-import { KEYS } from "@excalidraw/common";
+import { saveAsJSON } from "@excalidraw/excalidraw/data/json";
+import { fileSave } from "@excalidraw/excalidraw/data/filesystem";
+import { KEYS, muteFSAbortError } from "@excalidraw/common";
+import isEqual from "lodash/isEqual";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
@@ -20,6 +19,7 @@ import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import {
   DEFAULT_LOCAL_CANVAS_NAME,
   LOCAL_CANVAS_ACTIVE_CHANGE_EVENT,
+  LOCAL_CANVAS_SAVE_NOTICE,
   LocalCanvasStorage,
   createLocalCanvasData,
   type LocalCanvasData,
@@ -27,9 +27,13 @@ import {
   type LocalCanvasMetadata,
 } from "../data/localCanvasStorage";
 
+import { LocalCanvasLibrary } from "./LocalCanvasLibrary";
+
 type LocalCanvasesProps = {
   excalidrawAPI: ExcalidrawImperativeAPI;
   isCollaborating: boolean;
+  isMobile?: boolean;
+  onLocalCopySaved?: () => Promise<boolean>;
 };
 
 type NameDialogMode = "new" | "saveAs" | "rename";
@@ -77,6 +81,7 @@ const useLocalCanvasDialogKeyboard = <T extends HTMLElement>(
   const panelRef = useRef<T>(null);
 
   useEffect(() => {
+    const owner = panelRef.current?.ownerDocument;
     const onDocumentKeyDown = (event: KeyboardEvent) => {
       if (event.key === KEYS.ESCAPE) {
         event.preventDefault();
@@ -84,44 +89,57 @@ const useLocalCanvasDialogKeyboard = <T extends HTMLElement>(
       }
     };
 
-    document.addEventListener("keydown", onDocumentKeyDown);
+    owner?.addEventListener("keydown", onDocumentKeyDown);
     return () => {
-      document.removeEventListener("keydown", onDocumentKeyDown);
+      owner?.removeEventListener("keydown", onDocumentKeyDown);
     };
   }, [onCancel]);
 
-  const onKeyDown = useCallback((event: React.KeyboardEvent<HTMLElement>) => {
-    if (event.key !== KEYS.TAB || !panelRef.current) {
-      return;
-    }
+  const onKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLElement>) => {
+      if (event.key === KEYS.ESCAPE) {
+        event.preventDefault();
+        event.stopPropagation();
+        onCancel();
+        return;
+      }
+      event.stopPropagation();
+      if (event.key !== KEYS.TAB || !panelRef.current) {
+        return;
+      }
 
-    const focusableElements = getFocusableDialogElements(panelRef.current);
-    if (!focusableElements.length) {
-      return;
-    }
+      const focusableElements = getFocusableDialogElements(panelRef.current);
+      if (!focusableElements.length) {
+        return;
+      }
 
-    const [firstElement] = focusableElements;
-    const lastElement = focusableElements[focusableElements.length - 1];
+      const [firstElement] = focusableElements;
+      const lastElement = focusableElements[focusableElements.length - 1];
 
-    if (event.shiftKey && document.activeElement === firstElement) {
-      event.preventDefault();
-      lastElement.focus();
-    } else if (!event.shiftKey && document.activeElement === lastElement) {
-      event.preventDefault();
-      firstElement.focus();
-    }
-  }, []);
+      const active = panelRef.current.ownerDocument.activeElement;
+      if (event.shiftKey && active === firstElement) {
+        event.preventDefault();
+        lastElement.focus();
+      } else if (!event.shiftKey && active === lastElement) {
+        event.preventDefault();
+        firstElement.focus();
+      }
+    },
+    [onCancel],
+  );
 
   return { onKeyDown, panelRef };
 };
 
 const LocalCanvasNameDialog = ({
   dialog,
+  error,
   disabled,
   onCancel,
   onSubmit,
 }: {
   dialog: NameDialogState;
+  error?: string;
   disabled: boolean;
   onCancel: () => void;
   onSubmit: (name: string) => void;
@@ -143,7 +161,10 @@ const LocalCanvasNameDialog = ({
       aria-labelledby="local-canvas-name-dialog-title"
       onKeyDown={onKeyDown}
     >
-      <div className="local-canvases-dialog__backdrop" />
+      <div
+        className="local-canvases-dialog__backdrop"
+        onClick={disabled ? undefined : onCancel}
+      />
       <form
         ref={panelRef}
         className="local-canvases-dialog__panel"
@@ -163,6 +184,7 @@ const LocalCanvasNameDialog = ({
         <p className="local-canvases-dialog__description">
           {dialog.description}
         </p>
+        {error && <p role="alert">{error}</p>}
         <label
           className="local-canvases-dialog__label"
           htmlFor="local-canvas-name-dialog-input"
@@ -197,11 +219,13 @@ const LocalCanvasNameDialog = ({
 
 const LocalCanvasDeleteDialog = ({
   canvas,
+  error,
   disabled,
   onCancel,
   onConfirm,
 }: {
   canvas: LocalCanvasMetadata;
+  error?: string;
   disabled: boolean;
   onCancel: () => void;
   onConfirm: () => void;
@@ -217,7 +241,10 @@ const LocalCanvasDeleteDialog = ({
       aria-labelledby="local-canvas-delete-dialog-title"
       onKeyDown={onKeyDown}
     >
-      <div className="local-canvases-dialog__backdrop" />
+      <div
+        className="local-canvases-dialog__backdrop"
+        onClick={disabled ? undefined : onCancel}
+      />
       <div className="local-canvases-dialog__panel" ref={panelRef}>
         <h2
           className="local-canvases-dialog__title"
@@ -226,10 +253,17 @@ const LocalCanvasDeleteDialog = ({
           删除本地画布
         </h2>
         <p className="local-canvases-dialog__description">
-          确定删除“{canvas.name}”吗？此操作不会影响其它本地画布。
+          确定删除“{canvas.name}”吗？上次修改于{" "}
+          {formatUpdatedAt(canvas.updated)}。删除后可在“最近删除”中恢复。
         </p>
+        {error && <p role="alert">{error}</p>}
         <div className="local-canvases-dialog__actions">
-          <button type="button" disabled={disabled} onClick={onCancel}>
+          <button
+            autoFocus
+            type="button"
+            disabled={disabled}
+            onClick={onCancel}
+          >
             取消
           </button>
           <button
@@ -246,304 +280,536 @@ const LocalCanvasDeleteDialog = ({
   );
 };
 
+type Notice = {
+  text: string;
+  undo?: LocalCanvasId;
+  original?: LocalCanvasId;
+  failed?: boolean;
+};
+
+const readSaveNotice = (): Notice | null => {
+  const notice = LocalCanvasStorage.getSaveNotice();
+  return notice
+    ? {
+        text: notice.message,
+        failed: notice.failed,
+        original: notice.originalId,
+      }
+    : null;
+};
+
 export const LocalCanvases = React.memo(
-  ({ excalidrawAPI, isCollaborating }: LocalCanvasesProps) => {
+  ({
+    excalidrawAPI,
+    isCollaborating,
+    isMobile = false,
+    onLocalCopySaved,
+  }: LocalCanvasesProps) => {
+    const panel = useRef<HTMLDivElement>(null);
+    const returnFocus = useRef<HTMLElement | null>(null);
+    const inFlight = useRef(false);
+    const listing = useRef(0);
     const [canvases, setCanvases] = useState<LocalCanvasMetadata[]>([]);
-    const [activeId, setActiveId] = useState<LocalCanvasId | null>(
-      LocalCanvasStorage.getActiveSessionId(),
+    const [deleted, setDeleted] = useState<LocalCanvasMetadata[]>([]);
+    const [showDeleted, setShowDeleted] = useState(false);
+    const [activeId, setActiveId] = useState(
+      LocalCanvasStorage.getActiveSessionId,
+    );
+    const [external, setExternal] = useState(
+      LocalCanvasStorage.isExternalScene,
     );
     const [busy, setBusy] = useState(false);
+    const [dialogError, setDialogError] = useState<string>();
+    const [notice, setNotice] = useState<Notice | null>(readSaveNotice);
     const [nameDialog, setNameDialog] = useState<NameDialogState | null>(null);
     const [deleteDialogCanvas, setDeleteDialogCanvas] =
       useState<LocalCanvasMetadata | null>(null);
-    const disabled = busy || isCollaborating;
+    const isExternal = isCollaborating || external;
+    const disabled = busy || isExternal;
+    const binding = useRef({ id: activeId, external });
 
-    const refreshCanvases = useCallback(async () => {
-      setCanvases(await LocalCanvasStorage.list());
-      setActiveId(LocalCanvasStorage.getActiveSessionId());
+    const updateBinding = useCallback(() => {
+      const id = LocalCanvasStorage.getActiveSessionId();
+      const external = LocalCanvasStorage.isExternalScene();
+      if (binding.current.id !== id || binding.current.external !== external) {
+        binding.current = { id, external };
+      }
+      setActiveId(id);
+      setExternal(external);
+    }, []);
+
+    const refresh = useCallback(async () => {
+      const generation = ++listing.current;
+      const [active, removed] = await Promise.all([
+        LocalCanvasStorage.list(),
+        LocalCanvasStorage.listDeleted(),
+      ]);
+      if (panel.current && generation === listing.current) {
+        setCanvases(active);
+        setDeleted(removed);
+        updateBinding();
+      }
+    }, [updateBinding]);
+
+    const reportError = useCallback((error: unknown) => {
+      const text =
+        error instanceof Error ? error.message : "本地画布操作失败，请重试。";
+      setNotice({ text, failed: true });
+      setDialogError(text);
     }, []);
 
     useEffect(() => {
-      let isMounted = true;
-
-      LocalCanvasStorage.ensureMigratedFromSingleton()
-        .then(() => {
-          if (isMounted) {
-            return refreshCanvases();
-          }
-        })
-        .catch((error) => {
-          console.error(error);
-        });
-
-      return () => {
-        isMounted = false;
-      };
-    }, [refreshCanvases]);
-
-    useEffect(() => {
+      const owner = panel.current?.ownerDocument.defaultView;
       const handleActiveCanvasChange = () => {
-        setActiveId(LocalCanvasStorage.getActiveSessionId());
+        updateBinding();
+        void refresh().catch(reportError);
       };
       const handleStorageChange = (event: StorageEvent) => {
         if (LocalCanvasStorage.isCanvasListVersionKey(event.key)) {
-          refreshCanvases();
+          void refresh().catch(reportError);
         }
       };
-
-      window.addEventListener(
+      const handleSaveNotice = () => setNotice(readSaveNotice());
+      LocalCanvasStorage.ensureMigratedFromSingleton()
+        .then(refresh)
+        .catch(reportError);
+      owner?.addEventListener(
         LOCAL_CANVAS_ACTIVE_CHANGE_EVENT,
         handleActiveCanvasChange,
       );
-      window.addEventListener("storage", handleStorageChange);
-
+      owner?.addEventListener("storage", handleStorageChange);
+      owner?.addEventListener(LOCAL_CANVAS_SAVE_NOTICE, handleSaveNotice);
       return () => {
-        window.removeEventListener(
+        owner?.removeEventListener(
           LOCAL_CANVAS_ACTIVE_CHANGE_EVENT,
           handleActiveCanvasChange,
         );
-        window.removeEventListener("storage", handleStorageChange);
+        owner?.removeEventListener("storage", handleStorageChange);
+        owner?.removeEventListener(LOCAL_CANVAS_SAVE_NOTICE, handleSaveNotice);
       };
-    }, [refreshCanvases]);
+    }, [refresh, reportError, updateBinding]);
 
-    const getCurrentCanvasData = useCallback((): LocalCanvasData => {
-      const elements = excalidrawAPI.getSceneElementsIncludingDeleted();
-      const files = excalidrawAPI.getFiles();
-
-      return createLocalCanvasData(
-        elements,
+    const currentData = () =>
+      createLocalCanvasData(
+        excalidrawAPI.getSceneElementsIncludingDeleted(),
         excalidrawAPI.getAppState(),
-        files,
+        excalidrawAPI.getFiles(),
       );
-    }, [excalidrawAPI]);
 
-    const runAction = useCallback(
-      async (action: () => Promise<void>) => {
-        if (busy || isCollaborating) {
-          return;
+    // A recovery copy, external link or unmount supersedes an unfinished navigation.
+    const captureSource = () => {
+      const source = binding.current;
+      const owner = panel.current?.ownerDocument.defaultView;
+      const href = owner?.location.href;
+      return () =>
+        Boolean(panel.current) &&
+        binding.current === source &&
+        LocalCanvasStorage.getActiveSessionId() === source.id &&
+        LocalCanvasStorage.isExternalScene() === source.external &&
+        owner?.location.href === href;
+    };
+
+    const run = async (action: () => Promise<void>) => {
+      if (inFlight.current) {
+        return;
+      }
+      inFlight.current = true;
+      setBusy(true);
+      try {
+        await action();
+      } catch (error) {
+        reportError(error);
+      } finally {
+        inFlight.current = false;
+        setBusy(false);
+      }
+    };
+
+    const saveCurrent = async (manual = false) => {
+      let id = LocalCanvasStorage.getActiveSessionId();
+      if (LocalCanvasStorage.isExternalScene()) {
+        return null;
+      }
+      if (!id) {
+        await LocalCanvasStorage.saveAnonymous(currentData());
+        return null;
+      }
+      // Edits made while a transaction was pending must be saved before navigation.
+      let data = currentData();
+      let saved = await LocalCanvasStorage.saveCurrent(id, data);
+      let recovered = saved.recovered;
+      while (!isEqual(data, currentData())) {
+        id = saved.metadata.id;
+        if (
+          id !== LocalCanvasStorage.getActiveSessionId() ||
+          LocalCanvasStorage.isExternalScene()
+        ) {
+          throw new Error("当前画布已切换，请重新选择要打开的画布。");
         }
+        data = currentData();
+        saved = await LocalCanvasStorage.saveCurrent(id, data);
+        recovered ||= saved.recovered;
+      }
+      if (recovered) {
+        setNotice(readSaveNotice());
+      } else if (manual) {
+        setNotice({ text: "已保存到本地画布。" });
+      }
+      return { ...saved, recovered };
+    };
 
-        setBusy(true);
-        try {
-          await action();
-        } catch (error: any) {
-          console.error(error);
-          excalidrawAPI.setToast({
-            message: error?.message || "本地画布操作失败。",
-          });
-        } finally {
-          setBusy(false);
-        }
-      },
-      [busy, excalidrawAPI, isCollaborating],
-    );
-
-    const saveCanvas = useCallback(
-      async (id: LocalCanvasId, name?: string) => {
-        await LocalCanvasStorage.flushSave();
-        const metadata = await LocalCanvasStorage.saveIfSynced({
-          id,
-          name,
-          data: getCurrentCanvasData(),
-        });
-        if (!metadata) {
-          await refreshCanvases();
-          return;
-        }
-        setActiveId(metadata.id);
-        await refreshCanvases();
-        excalidrawAPI.setToast({ message: "已保存到本地画布。" });
-      },
-      [excalidrawAPI, getCurrentCanvasData, refreshCanvases],
-    );
-
-    const applyCanvas = useCallback(
-      async (id: LocalCanvasId, data: LocalCanvasData) => {
-        LocalCanvasStorage.pauseAutosave();
-        try {
-          LocalCanvasStorage.setActiveId(id);
-          setActiveId(id);
-
-          const currentAppState = excalidrawAPI.getAppState();
-
-          excalidrawAPI.resetScene();
-
-          const files = Object.values(data.files || {});
-          if (files.length) {
-            excalidrawAPI.addFiles(files);
-          }
-
-          excalidrawAPI.updateScene({
-            elements: restoreElements(data.elements || [], null, {
-              repairBindings: true,
-              deleteInvisibleElements: true,
-            }),
-            appState: {
-              ...restoreAppState(data.appState || null, null),
-              defaultSidebarDockedPreference:
-                currentAppState.defaultSidebarDockedPreference,
-              openSidebar: currentAppState.openSidebar,
-            },
-            captureUpdate: CaptureUpdateAction.NEVER,
-          });
-
-          excalidrawAPI.history.clear();
-          await LocalCanvasStorage.touch(id);
-          setActiveId(id);
-          await refreshCanvases();
-        } finally {
-          LocalCanvasStorage.resumeAutosave();
-        }
-      },
-      [excalidrawAPI, refreshCanvases],
-    );
-
-    const handleOpen = (id: LocalCanvasId) =>
-      runAction(async () => {
-        if (activeId) {
-          await saveCanvas(activeId);
-        }
-
-        const data = await LocalCanvasStorage.load(id);
-        if (!data) {
-          return;
-        }
-
-        await applyCanvas(id, data);
+    const applyCanvas = async (
+      metadata: LocalCanvasMetadata,
+      data: LocalCanvasData,
+      closeOnMobile = false,
+    ) => {
+      const elements = restoreElements(data.elements || [], null, {
+        repairBindings: true,
+        deleteInvisibleElements: true,
       });
+      const appState = restoreAppState(data.appState || null, null);
+      LocalCanvasStorage.pauseAutosave();
+      try {
+        const currentAppState = excalidrawAPI.getAppState();
+        LocalCanvasStorage.bindLoaded(
+          metadata.id,
+          metadata.revision,
+          { ...data, elements, appState },
+          metadata.name,
+        );
+        excalidrawAPI.resetScene();
+        const files = Object.values(data.files || {});
+        if (files.length) {
+          excalidrawAPI.addFiles(files);
+        }
+        excalidrawAPI.updateScene({
+          elements,
+          appState: {
+            ...appState,
+            defaultSidebarDockedPreference:
+              currentAppState.defaultSidebarDockedPreference,
+            openSidebar:
+              closeOnMobile && isMobile ? null : currentAppState.openSidebar,
+          },
+          captureUpdate: CaptureUpdateAction.NEVER,
+        });
+        excalidrawAPI.history.clear();
+        await LocalCanvasStorage.touch(metadata.id);
+        setShowDeleted(false);
+        await refresh();
+      } finally {
+        LocalCanvasStorage.resumeAutosave();
+      }
+    };
 
-    const openNameDialog = useCallback(
-      (dialog: NameDialogState) => {
+    const open = (id: LocalCanvasId) =>
+      run(async () => {
         if (disabled) {
           return;
         }
-        setNameDialog(dialog);
-      },
-      [disabled],
-    );
-
-    const handleNew = () =>
-      openNameDialog({
-        mode: "new",
-        title: "新建本地画布",
-        description: "创建一个空白画布，并在本机浏览器中保存。",
-        submitLabel: "新建画布",
-        initialName: DEFAULT_LOCAL_CANVAS_NAME,
-      });
-
-    const handleSaveActive = () =>
-      runAction(async () => {
-        if (activeId) {
-          await saveCanvas(activeId);
+        if (LocalCanvasStorage.getActiveSessionId() === id) {
+          if (isMobile) {
+            excalidrawAPI.updateScene({ appState: { openSidebar: null } });
+          }
           return;
         }
-
-        const metadata = await LocalCanvasStorage.create({
-          data: getCurrentCanvasData(),
-        });
-        setActiveId(metadata.id);
-        await refreshCanvases();
+        const isCurrent = captureSource();
+        const target = await LocalCanvasStorage.loadRecord(id);
+        if (!isCurrent()) {
+          return;
+        }
+        if (!target) {
+          throw new Error("这张画布已被删除，可到“最近删除”查找。");
+        }
+        if ((await saveCurrent())?.recovered || !isCurrent()) {
+          await refresh();
+          return;
+        }
+        await applyCanvas(target.metadata, target.data, true);
       });
 
-    const handleSaveAs = () =>
-      openNameDialog({
-        mode: "saveAs",
-        title: "另存为本地画布",
-        description: "把当前画布复制成新的本地画布。",
-        submitLabel: "保存副本",
-        initialName: DEFAULT_LOCAL_CANVAS_NAME,
-      });
+    const rememberFocus = () => {
+      setDialogError(undefined);
+      returnFocus.current = panel.current?.ownerDocument
+        .activeElement as HTMLElement | null;
+    };
 
-    const handleRename = (canvas: LocalCanvasMetadata) =>
-      openNameDialog({
-        mode: "rename",
-        title: "重命名本地画布",
-        description: "修改列表中显示的画布名称。",
-        submitLabel: "保存名称",
-        initialName: canvas.name,
+    const closeDialog = () => {
+      setNameDialog(null);
+      setDeleteDialogCanvas(null);
+      const owner = panel.current?.ownerDocument.defaultView;
+      const trigger = returnFocus.current;
+      owner?.requestAnimationFrame(() => {
+        const target =
+          trigger?.isConnected && trigger !== panel.current?.ownerDocument.body
+            ? trigger
+            : panel.current?.querySelector<HTMLElement>(
+                "button:not(:disabled)",
+              );
+        target?.focus();
+      });
+    };
+
+    const name = (mode: NameDialogMode, canvas?: LocalCanvasMetadata) => {
+      rememberFocus();
+      const labels = {
+        new: ["新建本地画布", "创建空白画布并保存在此浏览器中。", "新建画布"],
+        saveAs: [
+          "另存为本地画布",
+          "把当前图形和图片复制成新的本地画布。",
+          "保存副本",
+        ],
+        rename: [
+          "重命名本地画布",
+          `修改“${canvas?.name ?? ""}”的名称。`,
+          "保存名称",
+        ],
+      }[mode];
+      setNameDialog({
+        mode,
+        title: labels[0],
+        description: labels[1],
+        submitLabel: labels[2],
+        initialName: canvas?.name ?? DEFAULT_LOCAL_CANVAS_NAME,
         canvas,
       });
-
-    const handleDelete = (canvas: LocalCanvasMetadata) =>
-      setDeleteDialogCanvas(canvas);
-
-    const handleNameDialogSubmit = (name: string) => {
-      const dialog = nameDialog;
-      if (!dialog) {
-        return;
-      }
-
-      runAction(async () => {
-        if (dialog.mode === "new") {
-          if (activeId) {
-            await saveCanvas(activeId);
-          }
-
-          const metadata = await LocalCanvasStorage.create({
-            name,
-            data: EMPTY_CANVAS,
-          });
-          await applyCanvas(metadata.id, EMPTY_CANVAS);
-        } else if (dialog.mode === "saveAs") {
-          const metadata = await LocalCanvasStorage.create({
-            name,
-            data: getCurrentCanvasData(),
-          });
-          setActiveId(metadata.id);
-          await refreshCanvases();
-          excalidrawAPI.setToast({ message: "已另存为本地画布。" });
-        } else if (dialog.canvas) {
-          await LocalCanvasStorage.rename(dialog.canvas.id, name);
-          await refreshCanvases();
-        }
-
-        setNameDialog(null);
-      });
     };
 
-    const handleDeleteConfirm = () => {
-      const canvas = deleteDialogCanvas;
-      if (!canvas) {
-        return;
-      }
-
-      runAction(async () => {
-        if (activeId) {
-          await saveCanvas(activeId);
-        }
-
-        await LocalCanvasStorage.delete(canvas.id);
-        if (canvas.id !== activeId) {
-          await refreshCanvases();
-          setDeleteDialogCanvas(null);
+    const handleSave = () =>
+      run(async () => {
+        if (disabled) {
           return;
         }
-        const nextActiveId = LocalCanvasStorage.getActiveSessionId();
-        const nextData = nextActiveId
-          ? await LocalCanvasStorage.load(nextActiveId)
-          : null;
-
-        if (nextActiveId && nextData) {
-          await applyCanvas(nextActiveId, nextData);
+        if (LocalCanvasStorage.getActiveSessionId()) {
+          await saveCurrent(true);
         } else {
-          excalidrawAPI.resetScene();
-          excalidrawAPI.history.clear();
-          setActiveId(null);
-          await refreshCanvases();
+          await LocalCanvasStorage.create({ data: currentData() });
+          setNotice({ text: "已保存到本地画布。" });
         }
-
-        setDeleteDialogCanvas(null);
+        await refresh();
       });
-    };
+
+    const submitName = (title: string) =>
+      run(async () => {
+        if (!nameDialog) {
+          return;
+        }
+        const isCurrent = captureSource();
+        if (nameDialog.mode === "rename" && nameDialog.canvas) {
+          const canvas = nameDialog.canvas;
+          let revision = canvas.revision;
+          if (
+            LocalCanvasStorage.isActiveSession(canvas.id) &&
+            LocalCanvasStorage.hasPending() &&
+            (await LocalCanvasStorage.loadRecord(canvas.id))?.metadata
+              .revision === revision
+          ) {
+            const saved = await saveCurrent();
+            if (saved?.recovered || !isCurrent()) {
+              closeDialog();
+              await refresh();
+              return;
+            }
+            revision = saved?.metadata.revision ?? revision;
+          }
+          try {
+            await LocalCanvasStorage.rename(canvas.id, title, revision);
+          } catch (error) {
+            const latest = (await LocalCanvasStorage.list()).find(
+              (item) => item.id === canvas.id,
+            );
+            if (!latest || latest.revision === revision) {
+              throw error;
+            }
+            setNameDialog({
+              ...nameDialog,
+              canvas: latest,
+              description: `当前画布名称为“${latest.name}”。`,
+            });
+            setDialogError("另一窗口已修改这张画布，请重新确认名称。");
+            return;
+          }
+        } else if (nameDialog.mode === "new") {
+          if ((await saveCurrent())?.recovered || !isCurrent()) {
+            closeDialog();
+            await refresh();
+            return;
+          }
+          const metadata = await LocalCanvasStorage.create({
+            name: title,
+            data: EMPTY_CANVAS,
+            activate: false,
+          });
+          if (!isCurrent()) {
+            closeDialog();
+            await refresh();
+            return;
+          }
+          await applyCanvas(metadata, EMPTY_CANVAS);
+        } else if (nameDialog.mode === "saveAs") {
+          if (
+            (!isExternal && (await saveCurrent())?.recovered) ||
+            !isCurrent()
+          ) {
+            closeDialog();
+            await refresh();
+            return;
+          }
+          const data = currentData();
+          const metadata = await LocalCanvasStorage.create({
+            name: title,
+            data,
+            activate: false,
+          });
+          if (!isCurrent()) {
+            closeDialog();
+            await refresh();
+            return;
+          }
+          if (isExternal && onLocalCopySaved && !(await onLocalCopySaved())) {
+            closeDialog();
+            setNotice({
+              text: `本地副本“${metadata.name}”已保存，仍在当前协作房间。`,
+            });
+            await refresh();
+            return;
+          }
+          await applyCanvas(metadata, data);
+          setNotice({ text: `已另存为“${metadata.name}”。` });
+        }
+        closeDialog();
+        await refresh();
+      });
+
+    const remove = () =>
+      run(async () => {
+        const target = deleteDialogCanvas;
+        if (!target) {
+          return;
+        }
+        const latest = await LocalCanvasStorage.loadRecord(target.id);
+        if (!latest) {
+          closeDialog();
+          await refresh();
+          return;
+        }
+        if (latest.metadata.revision !== target.revision) {
+          setDeleteDialogCanvas(latest.metadata);
+          setDialogError("这张画布已被修改，请重新确认删除。");
+          return;
+        }
+        const revision = target.revision;
+        const wasActive = target.id === LocalCanvasStorage.getActiveSessionId();
+        if (wasActive) {
+          const saved = await saveCurrent();
+          if (saved?.recovered) {
+            closeDialog();
+            await refresh();
+            return;
+          }
+          if (saved && saved.metadata.revision !== revision) {
+            setDeleteDialogCanvas(saved.metadata);
+            setDialogError("画布内容已更新，请重新确认删除。");
+            return;
+          }
+        }
+        await LocalCanvasStorage.delete(target.id, revision);
+        closeDialog();
+        if (wasActive) {
+          const [next] = await LocalCanvasStorage.list();
+          const record = next && (await LocalCanvasStorage.loadRecord(next.id));
+          if (record) {
+            await applyCanvas(record.metadata, record.data);
+          } else {
+            LocalCanvasStorage.pauseAutosave();
+            try {
+              LocalCanvasStorage.setActiveId(null);
+              excalidrawAPI.resetScene();
+              excalidrawAPI.history.clear();
+            } finally {
+              LocalCanvasStorage.resumeAutosave();
+            }
+          }
+        }
+        setNotice({ text: `已删除“${target.name}”。`, undo: target.id });
+        await refresh();
+      });
+
+    const restore = (id: LocalCanvasId) =>
+      run(async () => {
+        const metadata = await LocalCanvasStorage.restore(id);
+        await refresh();
+        setNotice({ text: `已恢复“${metadata.name}”。` });
+      });
+
+    const exportCurrent = () =>
+      run(async () => {
+        await saveAsJSON({
+          data: {
+            elements: excalidrawAPI.getSceneElements(),
+            appState: excalidrawAPI.getAppState(),
+            files: excalidrawAPI.getFiles(),
+          },
+          filename:
+            canvases.find((canvas) => canvas.id === activeId)?.name ??
+            DEFAULT_LOCAL_CANVAS_NAME,
+          fileHandle: null,
+        }).catch(muteFSAbortError);
+      });
+
+    const exportDamaged = (canvas: LocalCanvasMetadata) =>
+      run(async () => {
+        let record;
+        try {
+          record = await LocalCanvasStorage.loadRecord(canvas.id);
+        } catch (error) {
+          if (
+            !(error instanceof Error) ||
+            error.message !== canvas.migrationIssue
+          ) {
+            throw error;
+          }
+          await fileSave(
+            new Blob([JSON.stringify(canvas, null, 2)], {
+              type: "application/json",
+            }),
+            {
+              name: `${canvas.name}（目录信息）`,
+              extension: "json",
+              description: "旧画布目录信息",
+            },
+          )
+            .then(() =>
+              setNotice({ text: "已导出目录信息，旧记录中缺少画布正文。" }),
+            )
+            .catch(muteFSAbortError);
+          return;
+        }
+        if (!record) {
+          throw new Error("这张画布已删除，请先从最近删除中恢复。");
+        }
+        await saveAsJSON({
+          data: {
+            elements: record.data.elements ?? [],
+            appState: {
+              ...excalidrawAPI.getAppState(),
+              ...restoreAppState(record.data.appState ?? null, null),
+            },
+            files: record.data.files ?? {},
+          },
+          filename: canvas.name,
+          fileHandle: null,
+        }).catch(muteFSAbortError);
+      });
 
     return (
       <>
-        <div className="local-canvases">
+        <div className="local-canvases" ref={panel}>
           <div className="local-canvases__toolbar">
             <button
               type="button"
               title="新建画布"
-              onClick={handleNew}
+              onClick={() => name("new")}
               disabled={disabled}
             >
               {PlusIcon}
@@ -552,7 +818,7 @@ export const LocalCanvases = React.memo(
             <button
               type="button"
               title="保存当前画布"
-              onClick={handleSaveActive}
+              onClick={handleSave}
               disabled={disabled}
             >
               {saveIcon}
@@ -560,84 +826,99 @@ export const LocalCanvases = React.memo(
             </button>
             <button
               type="button"
-              title="另存为"
-              onClick={handleSaveAs}
-              disabled={disabled}
+              title="另存为本地画布"
+              onClick={() => name("saveAs")}
+              disabled={busy}
             >
               {saveAsIcon}
-              <span>另存为</span>
+              <span>{isExternal ? "另存为本地画布" : "另存为"}</span>
             </button>
           </div>
-
-          {isCollaborating && (
-            <div className="local-canvases__notice">协作中暂停本地画布。</div>
+          {isExternal && (
+            <div className="local-canvases__notice">
+              {isCollaborating
+                ? "当前正在编辑协作房间。"
+                : "当前正在编辑分享快照。"}
+            </div>
           )}
-
-          <div className="local-canvases__list">
-            {canvases.map((canvas) => (
-              <div
-                className="local-canvases__item"
-                data-active={canvas.id === activeId}
-                key={canvas.id}
-              >
+          {notice && (
+            <div className="local-canvases__notice">
+              <span role="status">{notice.text}</span>
+              {notice.undo && (
                 <button
                   type="button"
-                  className="local-canvases__open"
-                  onClick={() => handleOpen(canvas.id)}
                   disabled={disabled}
-                  title={canvas.name}
+                  onClick={() => restore(notice.undo!)}
                 >
-                  {fileIcon}
-                  <span className="local-canvases__name">{canvas.name}</span>
-                  <span className="local-canvases__time">
-                    {formatUpdatedAt(canvas.updated)}
-                  </span>
+                  撤销删除
                 </button>
+              )}
+              {notice.original && (
                 <button
                   type="button"
-                  className="local-canvases__icon-button"
-                  title="重命名"
-                  onClick={() => handleRename(canvas)}
                   disabled={disabled}
+                  onClick={() => open(notice.original!)}
                 >
-                  {pencilIcon}
+                  打开原件
                 </button>
-                <button
-                  type="button"
-                  className="local-canvases__icon-button"
-                  title="删除"
-                  onClick={() => handleDelete(canvas)}
-                  disabled={disabled}
-                >
-                  {TrashIcon}
-                </button>
-              </div>
-            ))}
-
-            {!canvases.length && (
-              <div className="local-canvases__empty">
-                {LoadIcon}
-                <span>暂无本地画布。</span>
-              </div>
-            )}
-          </div>
+              )}
+              {notice.failed && (
+                <>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={handleSave}
+                  >
+                    重试保存
+                  </button>
+                  <button type="button" disabled={busy} onClick={exportCurrent}>
+                    导出画布
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+          <LocalCanvasLibrary
+            canvases={showDeleted ? deleted : canvases}
+            activeId={activeId}
+            disabled={disabled}
+            isMobile={isMobile}
+            showDeleted={showDeleted}
+            onOpen={open}
+            onRename={(canvas) => name("rename", canvas)}
+            onDelete={(canvas) => {
+              rememberFocus();
+              setDeleteDialogCanvas(canvas);
+            }}
+            onRestore={(canvas) => restore(canvas.id)}
+            onExportDamaged={exportDamaged}
+            onToggleDeleted={() => setShowDeleted((value) => !value)}
+          />
         </div>
-
         {nameDialog && (
           <LocalCanvasNameDialog
             dialog={nameDialog}
-            disabled={disabled}
-            onCancel={() => setNameDialog(null)}
-            onSubmit={handleNameDialogSubmit}
+            error={dialogError}
+            disabled={busy}
+            onCancel={() => {
+              if (!inFlight.current) {
+                closeDialog();
+              }
+            }}
+            onSubmit={submitName}
           />
         )}
-
         {deleteDialogCanvas && (
           <LocalCanvasDeleteDialog
             canvas={deleteDialogCanvas}
-            disabled={disabled}
-            onCancel={() => setDeleteDialogCanvas(null)}
-            onConfirm={handleDeleteConfirm}
+            error={dialogError}
+            disabled={busy}
+            onCancel={() => {
+              if (!inFlight.current) {
+                closeDialog();
+              }
+            }}
+            onConfirm={remove}
           />
         )}
       </>

@@ -1,6 +1,6 @@
 # 桌面和手机画布列表 · V1
 
-模块 `canvas-library`，待评审。用户应能找到当前画布、在长列表里浏览并操作任意一张，也能知道一次保存究竟有没有成功。依赖[本地数据](SPEC-canvas-store.md)、[窗口保存](SPEC-canvas-session.md)、[删除与恢复](SPEC-canvas-recovery.md)和[外部场景](SPEC-external-scenes.md)。U1 及共用工程约定见[整体验收](capability-map.md)。
+模块 `canvas-library`，已确认。用户应能找到当前画布、在长列表里浏览并操作任意一张，也能知道一次保存究竟有没有成功。依赖[本地数据](SPEC-canvas-store.md)、[窗口保存](SPEC-canvas-session.md)、[删除与恢复](SPEC-canvas-recovery.md)和[外部场景](SPEC-external-scenes.md)。U1 及共用工程约定见[整体验收](capability-map.md)。
 
 ## agy 交互评审的结论与本版取舍
 

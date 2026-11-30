@@ -4,10 +4,12 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { getDefaultAppState } from "@excalidraw/excalidraw/appState";
+import * as sceneJSON from "@excalidraw/excalidraw/data/json";
 
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 
@@ -29,12 +31,17 @@ const createExcalidrawAPI = () =>
     updateScene: vi.fn(),
   } as unknown as ExcalidrawImperativeAPI);
 
-const renderLocalCanvases = () =>
+const renderLocalCanvases = (
+  api = createExcalidrawAPI(),
+  isCollaborating = false,
+  onLocalCopySaved?: () => Promise<boolean>,
+) =>
   render(
     <div className="excalidraw">
       <LocalCanvases
-        excalidrawAPI={createExcalidrawAPI()}
-        isCollaborating={false}
+        excalidrawAPI={api}
+        isCollaborating={isCollaborating}
+        onLocalCopySaved={onLocalCopySaved}
       />
     </div>,
   );
@@ -72,8 +79,13 @@ describe("LocalCanvases", () => {
     const other = await LocalCanvasStorage.create({ name: "Other tab" });
     const current = await LocalCanvasStorage.create({ name: "This tab" });
     localStorage.setItem(STORAGE_KEYS.LOCAL_STORAGE_ACTIVE_CANVAS, other.id);
-    const save = vi.spyOn(LocalCanvasStorage, "saveIfSynced");
-    renderLocalCanvases();
+    const api = createExcalidrawAPI();
+    const appState = api.getAppState();
+    vi.mocked(api.getAppState).mockImplementation(() => ({
+      ...appState,
+      viewBackgroundColor: "#abcdef",
+    }));
+    renderLocalCanvases(api);
 
     const selected = await screen.findByTitle("This tab");
     expect(selected.closest("[data-active]")).toHaveAttribute(
@@ -81,11 +93,16 @@ describe("LocalCanvases", () => {
       "true",
     );
     fireEvent.click(screen.getByTitle("保存当前画布"));
-    await waitFor(() =>
-      expect(save).toHaveBeenCalledWith(
-        expect.objectContaining({ id: current.id }),
-      ),
+    await waitFor(async () =>
+      expect(
+        (
+          await LocalCanvasStorage.load(current.id)
+        )?.appState?.viewBackgroundColor,
+      ).toBe("#abcdef"),
     );
+    expect(
+      (await LocalCanvasStorage.load(other.id))?.appState?.viewBackgroundColor,
+    ).not.toBe("#abcdef");
   });
 
   test("opens an Excalidraw-styled create dialog instead of a browser prompt", () => {
@@ -121,21 +138,191 @@ describe("LocalCanvases", () => {
     expect(screen.queryByRole("dialog", { name: "新建本地画布" })).toBeNull();
   });
 
-  test("custom create dialog does not close on backdrop clicks", () => {
+  test("cancelling by clicking the backdrop preserves the original name", async () => {
+    const original = await LocalCanvasStorage.create({ name: "原件" });
     renderLocalCanvases();
-    fireEvent.click(screen.getByRole("button", { name: "新建" }));
+    const trigger = within(
+      (await screen.findByTitle("原件")).parentElement!,
+    ).getByTitle("重命名");
+    trigger.focus();
+    fireEvent.click(trigger);
 
-    const dialog = screen.getByRole("dialog", { name: "新建本地画布" });
+    const dialog = screen.getByRole("dialog", { name: "重命名本地画布" });
+    fireEvent.change(screen.getByLabelText("画布名称"), {
+      target: { value: "未确认" },
+    });
     const backdrop = dialog.querySelector(".local-canvases-dialog__backdrop");
 
     expect(backdrop).not.toBeNull();
     fireEvent.click(backdrop as Element);
 
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(
-      screen.getByRole("dialog", { name: "新建本地画布" }),
-    ).toBeInTheDocument();
+      (await LocalCanvasStorage.list()).find(({ id }) => id === original.id)
+        ?.name,
+    ).toBe("原件");
+    await waitFor(() => expect(trigger).toHaveFocus());
+  });
 
-    fireEvent.keyDown(document, { key: "Escape" });
-    expect(screen.queryByRole("dialog", { name: "新建本地画布" })).toBeNull();
+  test("filters by title without switching the selected canvas", async () => {
+    await LocalCanvasStorage.create({ name: "Map Alpha" });
+    await LocalCanvasStorage.create({ name: "第二张" });
+    renderLocalCanvases();
+    await screen.findByTitle("第二张");
+    const input = screen.getByRole("searchbox", { name: "搜索画布" });
+    fireEvent.change(input, { target: { value: "  ALPHA " } });
+    expect(screen.queryByTitle("第二张")).toBeNull();
+    expect(screen.getByTitle("Map Alpha")).toBeVisible();
+    fireEvent.change(input, { target: { value: "无匹配" } });
+    expect(screen.getByText("没有匹配的画布。")).toBeVisible();
+    fireEvent.change(input, { target: { value: "" } });
+    expect(screen.getByTitle("第二张")).toHaveAttribute("aria-current", "true");
+  });
+
+  test("arrow keys move focus without opening a different drawing", async () => {
+    await LocalCanvasStorage.create({ name: "Earlier" });
+    const selected = await LocalCanvasStorage.create({ name: "Selected" });
+    renderLocalCanvases();
+    const button = await screen.findByTitle("Selected");
+    button.focus();
+    const earlier = screen.getByTitle("Earlier");
+    const forward = Boolean(
+      button.compareDocumentPosition(earlier) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    fireEvent.keyDown(button, { key: forward ? "ArrowDown" : "ArrowUp" });
+    expect(screen.getByTitle("Earlier")).toHaveFocus();
+    expect(LocalCanvasStorage.getActiveSessionId()).toBe(selected.id);
+  });
+
+  test("deletes the confirmed drawing and restores its identity from recently deleted", async () => {
+    const original = await LocalCanvasStorage.create({ name: "待恢复" });
+    renderLocalCanvases();
+    fireEvent.click(
+      within((await screen.findByTitle("待恢复")).parentElement!).getByTitle(
+        "删除",
+      ),
+    );
+    const dialog = screen.getByRole("dialog", { name: "删除本地画布" });
+    expect(within(dialog).getByRole("button", { name: "取消" })).toHaveFocus();
+    fireEvent.click(within(dialog).getByRole("button", { name: "删除画布" }));
+    await waitFor(() => expect(screen.queryByTitle("待恢复")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "最近删除" }));
+    const restore = await screen.findByRole("button", { name: "恢复 待恢复" });
+    await waitFor(() => expect(restore).toBeEnabled());
+    fireEvent.click(restore);
+    await waitFor(async () =>
+      expect(await LocalCanvasStorage.list()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: original.id, name: "待恢复" }),
+        ]),
+      ),
+    );
+  });
+
+  test("saving a room copy confirms its local content before leaving collaboration", async () => {
+    const original = await LocalCanvasStorage.create({ name: "原件" });
+    const leave = vi.fn(async () => {
+      expect(
+        (await LocalCanvasStorage.list()).some(
+          (canvas) => canvas.name === "房间副本",
+        ),
+      ).toBe(true);
+      return true;
+    });
+    renderLocalCanvases(createExcalidrawAPI(), true, leave);
+    fireEvent.click(screen.getByRole("button", { name: "另存为本地画布" }));
+    fireEvent.change(screen.getByLabelText("画布名称"), {
+      target: { value: "房间副本" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存副本" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(leave).toHaveBeenCalledTimes(1);
+    expect(LocalCanvasStorage.getActiveSessionId()).not.toBe(original.id);
+    expect(await LocalCanvasStorage.load(original.id)).toBeTruthy();
+  });
+
+  test("keeps the editor and history when saving before a switch fails", async () => {
+    await LocalCanvasStorage.create({ name: "目标" });
+    const current = await LocalCanvasStorage.create({ name: "未提交" });
+    const api = createExcalidrawAPI();
+    renderLocalCanvases(api);
+    vi.spyOn(LocalCanvasStorage, "saveCurrent").mockRejectedValue(
+      new Error("空间不足"),
+    );
+    fireEvent.click(await screen.findByTitle("目标"));
+    expect(await screen.findByText("空间不足")).toBeVisible();
+    expect(screen.getByRole("button", { name: "导出画布" })).toBeEnabled();
+    expect(LocalCanvasStorage.getActiveSessionId()).toBe(current.id);
+    expect(api.history.clear).not.toHaveBeenCalled();
+  });
+
+  test("asks again inside the delete dialog after a concurrent rename", async () => {
+    const original = await LocalCanvasStorage.create({ name: "共同编辑" });
+    renderLocalCanvases();
+    fireEvent.click(
+      within((await screen.findByTitle("共同编辑")).parentElement!).getByTitle(
+        "删除",
+      ),
+    );
+    const dialog = screen.getByRole("dialog");
+    await LocalCanvasStorage.rename(
+      original.id,
+      "另一窗口的新名称",
+      original.revision,
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "删除画布" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "重新确认",
+    );
+    expect(
+      (await LocalCanvasStorage.list()).find(({ id }) => id === original.id)
+        ?.name,
+    ).toBe("另一窗口的新名称");
+  });
+
+  test("cancelling file export after a failed save keeps the local draft available for retry", async () => {
+    const record = await LocalCanvasStorage.create({ name: "仍可重试" });
+    const api = createExcalidrawAPI();
+    const view = { ...api.getAppState(), viewBackgroundColor: "#872bb7" };
+    vi.mocked(api.getAppState).mockReturnValue(view);
+    api.getSceneElements = () => [];
+    vi.spyOn(LocalCanvasStorage, "saveCurrent").mockRejectedValueOnce(
+      new Error("空间不足"),
+    );
+    vi.spyOn(sceneJSON, "saveAsJSON").mockRejectedValueOnce(
+      new DOMException("已取消导出", "AbortError"),
+    );
+    renderLocalCanvases(api);
+    await screen.findByTitle("仍可重试");
+    fireEvent.click(screen.getByTitle("保存当前画布"));
+    fireEvent.click(await screen.findByRole("button", { name: "导出画布" }));
+    await waitFor(() => expect(sceneJSON.saveAsJSON).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "重试保存" })).toBeEnabled(),
+    );
+    expect(screen.getByText("空间不足")).toBeVisible();
+    expect(LocalCanvasStorage.getActiveSessionId()).toBe(record.id);
+    expect(api.getAppState().viewBackgroundColor).toBe("#872bb7");
+    fireEvent.click(screen.getByRole("button", { name: "重试保存" }));
+    await waitFor(async () =>
+      expect(
+        (
+          await LocalCanvasStorage.load(record.id)
+        )?.appState?.viewBackgroundColor,
+      ).toBe("#872bb7"),
+    );
+  });
+
+  test("offers to export readable content of a damaged legacy entry", async () => {
+    const old = await LocalCanvasStorage.create({ name: "旧图" });
+    vi.spyOn(LocalCanvasStorage, "list").mockResolvedValue([
+      { ...old, migrationIssue: "旧画布有缺失的图片。" },
+    ]);
+    renderLocalCanvases();
+    expect(await screen.findByText("旧画布有缺失的图片。")).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "导出旧图的可读内容" }),
+    ).toBeEnabled();
   });
 });

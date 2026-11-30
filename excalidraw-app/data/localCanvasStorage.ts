@@ -4,7 +4,8 @@ import {
 } from "@excalidraw/excalidraw/appState";
 import { isInitializedImageElement } from "@excalidraw/element";
 import { getSceneVersion } from "@excalidraw/element";
-import { createStore, del, entries, get, set } from "idb-keyval";
+
+import cloneDeep from "lodash/cloneDeep";
 import isEqual from "lodash/isEqual";
 
 import type { ImportedDataState } from "@excalidraw/excalidraw/data/types";
@@ -13,8 +14,24 @@ import type { AppState, BinaryFiles } from "@excalidraw/excalidraw/types";
 
 import { STORAGE_KEYS } from "../app_constants";
 
+import {
+  persistWindowDraft,
+  claimLegacyDraft,
+  readWindowDraft,
+  clearWindowDraft,
+  sameDocument,
+} from "./localCanvasDrafts";
+
 import { LocalData } from "./LocalData";
+import {
+  canvasTransaction,
+  directory,
+  scenes,
+  readRequest,
+} from "./localCanvasDatabase";
 import { importFromLocalStorage } from "./localStorage";
+
+import type { WindowDraft } from "./localCanvasDrafts";
 
 export type LocalCanvasId = string & { _brand: "LocalCanvasId" };
 
@@ -25,6 +42,9 @@ export type LocalCanvasMetadata = {
   updated: number;
   lastOpened: number;
   sceneVersion: number;
+  revision?: number;
+  deleted?: boolean;
+  migrationIssue?: string;
 };
 
 export type LocalCanvasData = Pick<
@@ -36,6 +56,8 @@ export const LOCAL_CANVAS_ACTIVE_CHANGE_EVENT =
   "excalidraw-local-canvas-active-change";
 
 type CreateCanvasOptions = {
+  activate?: boolean;
+  id?: LocalCanvasId;
   name?: string;
   data?: LocalCanvasData;
 };
@@ -53,9 +75,29 @@ type QueueSaveCanvasOptions = {
   data: LocalCanvasData;
 };
 
-type PendingLocalCanvasSave = QueueSaveCanvasOptions & {
-  baseVersion: number | null;
+type PendingLocalCanvasSave = WindowDraft & {
+  canvasId: LocalCanvasId;
   invalidationToken: number;
+};
+
+const externalMarker = "excalidraw-external-return";
+const sessionSelection = STORAGE_KEYS.LOCAL_STORAGE_ACTIVE_CANVAS;
+export const LOCAL_CANVAS_SAVE_NOTICE = "excalidraw-local-save-notice";
+
+type SaveNotice = {
+  message: string;
+  failed?: boolean;
+  originalId?: LocalCanvasId;
+};
+let saveNotice: SaveNotice | null = null;
+const notifySave = (
+  message: string,
+  options: Omit<SaveNotice, "message"> = { failed: true },
+) => {
+  saveNotice = { message, ...options };
+  window.dispatchEvent(
+    new CustomEvent(LOCAL_CANVAS_SAVE_NOTICE, { detail: saveNotice }),
+  );
 };
 
 export const DEFAULT_LOCAL_CANVAS_NAME = "未命名画布";
@@ -72,16 +114,6 @@ type LocalCanvasVersionSignal = {
 const LOCAL_CANVAS_STATE_VERSIONS = new Map<LocalCanvasId, number>();
 const LOCAL_CANVAS_SAVE_INVALIDATION_TOKENS = new Map<LocalCanvasId, number>();
 
-const metadataStore = createStore(
-  `${STORAGE_KEYS.IDB_LOCAL_CANVASES}-metadata-db`,
-  `${STORAGE_KEYS.IDB_LOCAL_CANVASES}-metadata`,
-);
-
-const dataStore = createStore(
-  `${STORAGE_KEYS.IDB_LOCAL_CANVASES}-data-db`,
-  `${STORAGE_KEYS.IDB_LOCAL_CANVASES}-data`,
-);
-
 const createLocalCanvasId = () => {
   if (globalThis.crypto?.randomUUID) {
     return globalThis.crypto.randomUUID() as LocalCanvasId;
@@ -97,11 +129,16 @@ const createLocalCanvasId = () => {
 
 const normalizeCanvasData = (data?: LocalCanvasData): LocalCanvasData => ({
   elements: data?.elements || [],
-  appState: data?.appState
-    ? clearAppStateForLocalStorage(data.appState as Partial<AppState>)
-    : getDefaultAppState(),
+  appState: clearAppStateForLocalStorage(
+    data?.appState ?? getDefaultAppState(),
+  ),
   files: data?.files || {},
 });
+
+// The editor can mutate an element in place during a drag while IndexedDB is pending.
+export const snapshotLocalCanvasData = (
+  data?: LocalCanvasData,
+): LocalCanvasData => cloneDeep(normalizeCanvasData(data));
 
 const getCanvasSceneVersion = (data: LocalCanvasData) =>
   getSceneVersion((data.elements || []) as readonly ExcalidrawElement[]);
@@ -247,14 +284,6 @@ const readLocalCanvasDeletedStateVersion = (id: LocalCanvasId) =>
 const readLocalCanvasListVersion = () =>
   readLocalCanvasVersionFromKey(STORAGE_KEYS.VERSION_LOCAL_CANVAS_LIST);
 
-const getNextLocalCanvasVersionTimestamp = (id: LocalCanvasId) => {
-  const savedTimestamp = (readLocalCanvasSavedStateVersion(id) ?? -1) + 1;
-  const deletedTimestamp = (readLocalCanvasDeletedStateVersion(id) ?? -1) + 1;
-  const localTimestamp = (LOCAL_CANVAS_STATE_VERSIONS.get(id) ?? -1) + 1;
-
-  return Math.max(Date.now(), savedTimestamp, deletedTimestamp, localTimestamp);
-};
-
 const getNextLocalCanvasListVersionTimestamp = () =>
   Math.max(Date.now(), (readLocalCanvasListVersion() ?? -1) + 1);
 
@@ -269,16 +298,17 @@ const publishLocalCanvasListVersionSignal = () => {
   }
 };
 
-const publishLocalCanvasVersionSignal = (id: LocalCanvasId) => {
-  const timestamp = getNextLocalCanvasVersionTimestamp(id);
-
+const publishLocalCanvasVersionSignal = (
+  id: LocalCanvasId,
+  revision: number,
+  applied = true,
+) => {
+  if (applied) {
+    LOCAL_CANVAS_STATE_VERSIONS.set(id, revision);
+  }
   try {
-    writeLocalCanvasVersionToKey(
-      getLocalCanvasVersionStorageKey(id),
-      timestamp,
-    );
-    LOCAL_CANVAS_STATE_VERSIONS.set(id, timestamp);
-  } catch (error: any) {
+    writeLocalCanvasVersionToKey(getLocalCanvasVersionStorageKey(id), revision);
+  } catch (error) {
     console.error(error);
   }
 };
@@ -302,47 +332,18 @@ const isLocalCanvasDeleted = (id: LocalCanvasId) => {
   );
 };
 
-const publishLocalCanvasDeleteSignal = (id: LocalCanvasId) => {
-  const timestamp = Math.max(
-    Date.now(),
-    (readLocalCanvasSavedStateVersion(id) ?? -1) + 1,
-    (readLocalCanvasDeletedStateVersion(id) ?? -1) + 1,
-  );
-
+const publishLocalCanvasDeleteSignal = (
+  id: LocalCanvasId,
+  revision: number,
+) => {
   try {
     writeLocalCanvasVersionToKey(
       getLocalCanvasDeletedVersionStorageKey(id),
-      timestamp,
+      revision,
     );
-  } catch (error: any) {
+  } catch (error) {
     console.error(error);
   }
-};
-
-const shouldDiscardSaveAttempt = ({
-  id,
-  baseVersion,
-  invalidationToken,
-}: Pick<SaveCanvasOptions, "id" | "baseVersion" | "invalidationToken">) => {
-  if (
-    invalidationToken !== undefined &&
-    invalidationToken !== getLocalCanvasSaveInvalidationToken(id)
-  ) {
-    return true;
-  }
-
-  if (isLocalCanvasDeleted(id)) {
-    return true;
-  }
-
-  if (baseVersion === undefined) {
-    return false;
-  }
-
-  const currentVersion = readLocalCanvasSavedStateVersion(id);
-  return (
-    isValidTimestamp(currentVersion) && currentVersion > (baseVersion ?? -1)
-  );
 };
 
 const markLocalCanvasVersionSynced = (
@@ -363,11 +364,39 @@ const emitActiveCanvasChange = () => {
   }
 };
 
+type CanvasCommit =
+  | { status: "saved" | "unchanged"; metadata: LocalCanvasMetadata }
+  | { status: "conflict"; revision: number }
+  | { status: "deleted" | "missing" };
+
+const assertImageFiles = (data: LocalCanvasData) => {
+  for (const element of data.elements ?? []) {
+    if (
+      !element.isDeleted &&
+      element.type === "image" &&
+      (!element.fileId || !data.files?.[element.fileId]?.dataURL)
+    ) {
+      throw new Error("图片尚未载入，画布没有保存。请等图片载入后重试。");
+    }
+  }
+};
+
+// For an unnamed canvas this draft is also the last saved original.
+const persistAnonymousDraft = async (draft: WindowDraft) => {
+  assertImageFiles(draft.data);
+  return persistWindowDraft(draft);
+};
+
 export class LocalCanvasStorage {
   private static autosavePauseDepth = 0;
   private static autosaveSessionPauseDepths = new Map<LocalCanvasId, number>();
   private static activeSessionId: LocalCanvasId | null = null;
   private static pendingSave: PendingLocalCanvasSave | null = null;
+  private static appliedData: LocalCanvasData | undefined;
+  private static appliedName = "";
+  private static anonymousDraft: WindowDraft | null = null;
+  private static anonymousWrite = Promise.resolve();
+  private static anonymousWriteFailed = false;
   private static saveChain: Promise<LocalCanvasMetadata | null> =
     Promise.resolve(null);
   private static saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -466,13 +495,13 @@ export class LocalCanvasStorage {
       return;
     }
 
-    if (!id || LocalCanvasStorage.pendingSave.id === id) {
-      invalidateLocalCanvasSaves(LocalCanvasStorage.pendingSave.id);
+    if (!id || LocalCanvasStorage.pendingSave.canvasId === id) {
+      invalidateLocalCanvasSaves(LocalCanvasStorage.pendingSave.canvasId);
     } else {
       invalidateLocalCanvasSaves(id);
     }
 
-    if (!id || LocalCanvasStorage.pendingSave.id === id) {
+    if (!id || LocalCanvasStorage.pendingSave.canvasId === id) {
       LocalCanvasStorage.pendingSave = null;
       LocalCanvasStorage.clearSaveTimer();
     }
@@ -491,6 +520,7 @@ export class LocalCanvasStorage {
 
   static setActiveId = (id: LocalCanvasId | null) => {
     LocalCanvasStorage.activeSessionId = id;
+    sessionStorage.setItem(sessionSelection, id ?? "");
     if (!id) {
       LocalCanvasStorage.discardPendingSave();
     }
@@ -514,6 +544,8 @@ export class LocalCanvasStorage {
 
     LocalCanvasStorage.discardPendingSave(id);
     LocalCanvasStorage.activeSessionId = null;
+    LocalCanvasStorage.appliedData = undefined;
+    sessionStorage.setItem(sessionSelection, "");
     emitActiveCanvasChange();
   };
 
@@ -524,115 +556,347 @@ export class LocalCanvasStorage {
     });
   };
 
-  static list = async () => {
-    const storedEntries = (await entries(metadataStore)) as [
-      LocalCanvasId,
-      LocalCanvasMetadata,
-    ][];
-
-    return storedEntries
-      .map(([, metadata]) => metadata)
-      .filter((metadata) => !isLocalCanvasDeleted(metadata.id))
-      .sort((a, b) => b.created - a.created);
+  private static listByDeletion = async (deleted: boolean) => {
+    const all: LocalCanvasMetadata[] = await canvasTransaction(
+      "readonly",
+      (tx) => readRequest(tx.objectStore(directory).getAll()),
+    );
+    return all
+      .filter((item) => Boolean(item.deleted) === deleted)
+      .sort((a, b) => b.created - a.created || a.id.localeCompare(b.id));
   };
 
-  static load = async (id: LocalCanvasId) => {
-    if (isLocalCanvasDeleted(id)) {
-      return null;
+  static list = () => LocalCanvasStorage.listByDeletion(false);
+  static listDeleted = () => LocalCanvasStorage.listByDeletion(true);
+
+  static loadRecord = (id: LocalCanvasId) =>
+    canvasTransaction("readonly", async (tx) => {
+      const metadata: LocalCanvasMetadata | undefined = await readRequest(
+        tx.objectStore(directory).get(id),
+      );
+      if (!metadata || metadata.deleted) {
+        return null;
+      }
+      const data: LocalCanvasData | undefined = await readRequest(
+        tx.objectStore(scenes).get(id),
+      );
+      if (!data) {
+        throw new Error(
+          metadata.migrationIssue || "找不到画布正文，原记录已保留。",
+        );
+      }
+      return { metadata, data: normalizeCanvasData(data) };
+    });
+
+  static load = async (id: LocalCanvasId) =>
+    (await LocalCanvasStorage.loadRecord(id))?.data ?? null;
+
+  static getSaveNotice = () => saveNotice;
+
+  static bindLoaded = (
+    id: LocalCanvasId,
+    revision?: number,
+    data?: LocalCanvasData,
+    name?: string,
+  ) => {
+    if (LocalCanvasStorage.activeSessionId !== id) {
+      saveNotice = null;
     }
-
-    const data = await get<LocalCanvasData>(id, dataStore);
-    return data ? normalizeCanvasData(data) : null;
-  };
-
-  static loadActive = async () => {
-    const id = LocalCanvasStorage.getActiveId();
-    if (!id) {
-      return null;
-    }
-
-    const data = await LocalCanvasStorage.load(id);
-    if (!data) {
-      LocalCanvasStorage.setActiveId(null);
-      return null;
-    }
-
-    LocalCanvasStorage.activeSessionId = id;
-    markLocalCanvasVersionSynced(id);
-    return { id, data };
-  };
-
-  static create = async ({ name, data }: CreateCanvasOptions = {}) => {
-    const id = createLocalCanvasId();
-    const now = Date.now();
-    const canvasData = normalizeCanvasData(data);
-    const metadata: LocalCanvasMetadata = {
-      id,
-      name: name?.trim() || DEFAULT_LOCAL_CANVAS_NAME,
-      created: now,
-      updated: now,
-      lastOpened: now,
-      sceneVersion: getCanvasSceneVersion(canvasData),
-    };
-
-    await set(id, canvasData, dataStore);
-    await set(id, metadata, metadataStore);
-    publishLocalCanvasVersionSignal(id);
-    publishLocalCanvasListVersionSignal();
     LocalCanvasStorage.setActiveId(id);
+    if (revision !== undefined) {
+      markLocalCanvasVersionSynced(id, revision);
+    }
+    LocalCanvasStorage.appliedData = data && snapshotLocalCanvasData(data);
+    LocalCanvasStorage.appliedName = name ?? "";
+  };
 
+  static rememberRendered = (id: LocalCanvasId, data: LocalCanvasData) => {
+    if (
+      LocalCanvasStorage.isActiveSession(id) &&
+      !LocalCanvasStorage.hasPending()
+    ) {
+      LocalCanvasStorage.appliedData = snapshotLocalCanvasData(data);
+    }
+  };
+
+  static isExternalScene = () =>
+    sessionStorage.getItem(externalMarker) !== null;
+
+  static enterExternalScene = async () => {
+    if (!LocalCanvasStorage.isExternalScene()) {
+      await LocalCanvasStorage.flushSave();
+      if (
+        !LocalCanvasStorage.activeSessionId &&
+        LocalCanvasStorage.anonymousDraft
+      ) {
+        await LocalCanvasStorage.saveAnonymous(
+          LocalCanvasStorage.anonymousDraft.data,
+        );
+      }
+      sessionStorage.setItem(
+        externalMarker,
+        LocalCanvasStorage.activeSessionId ?? "",
+      );
+    }
+    LocalCanvasStorage.activeSessionId = null;
+    LocalCanvasStorage.appliedData = undefined;
+    emitActiveCanvasChange();
+  };
+
+  static leaveExternalScene = () => {
+    const returning = sessionStorage.getItem(externalMarker);
+    if (returning !== null) {
+      sessionStorage.setItem(sessionSelection, returning);
+      sessionStorage.removeItem(externalMarker);
+      emitActiveCanvasChange();
+    }
+  };
+
+  static finishExternalSave = () => {
+    sessionStorage.removeItem(externalMarker);
+    window.history.replaceState({}, "", window.location.pathname);
+    emitActiveCanvasChange();
+  };
+
+  static loadAnonymous = async () => {
+    const draft = await readWindowDraft(null);
+    LocalCanvasStorage.anonymousDraft = draft;
+    if (draft) {
+      return draft.data;
+    }
+    const legacy = importFromLocalStorage();
+    if (
+      !legacy.elements.length &&
+      sameDocument(normalizeCanvasData(), legacy)
+    ) {
+      return normalizeCanvasData();
+    }
+    const files: BinaryFiles = {};
+    const ids = getImageFileIds(legacy.elements);
+    if (ids.length) {
+      const loaded = await LocalData.fileStorage.getFiles(ids);
+      for (const file of loaded.loadedFiles) {
+        files[file.id] = file;
+      }
+      if (loaded.erroredFiles.size) {
+        notifySave("旧草稿的部分图片无法读取，已保留可用内容和原始记录。");
+      }
+    }
+    const claimed = await claimLegacyDraft({
+      canvasId: null,
+      baseVersion: null,
+      name: "",
+      copyId: createLocalCanvasId(),
+      data: { ...legacy, files },
+    });
+    LocalCanvasStorage.anonymousDraft = claimed;
+    return claimed?.data ?? normalizeCanvasData();
+  };
+
+  static saveAnonymous = (data: LocalCanvasData) => {
+    const previous = LocalCanvasStorage.anonymousDraft;
+    if (
+      !LocalCanvasStorage.anonymousWriteFailed &&
+      sameDocument(previous?.data, data)
+    ) {
+      return LocalCanvasStorage.anonymousWrite;
+    }
+    const draft = {
+      canvasId: null,
+      baseVersion: null,
+      name: "",
+      copyId: createLocalCanvasId(),
+      data: snapshotLocalCanvasData(data),
+    };
+    LocalCanvasStorage.anonymousDraft = draft;
+    LocalCanvasStorage.anonymousWriteFailed = false;
+    LocalCanvasStorage.anonymousWrite = persistAnonymousDraft(draft);
+    LocalCanvasStorage.anonymousWrite.catch(() => {
+      if (LocalCanvasStorage.anonymousDraft === draft) {
+        LocalCanvasStorage.anonymousWriteFailed = true;
+        notifySave("当前草稿尚未保存，请重试或导出画布。");
+      }
+    });
+    return LocalCanvasStorage.anonymousWrite;
+  };
+
+  static loadActive = async (current = () => true) => {
+    const selected = sessionStorage.getItem(sessionSelection);
+    const id =
+      selected === null
+        ? LocalCanvasStorage.getActiveId()
+        : (selected as LocalCanvasId);
+    if (!id) {
+      await canvasTransaction("readonly", async () => null);
+      return null;
+    }
+    const [record, draft] = await Promise.all([
+      LocalCanvasStorage.loadRecord(id),
+      readWindowDraft(id),
+    ]);
+    if (!current()) {
+      return null;
+    }
+    if (draft) {
+      LocalCanvasStorage.bindLoaded(
+        id,
+        draft.baseVersion ?? undefined,
+        record?.data,
+        draft.name,
+      );
+      LocalCanvasStorage.pendingSave = {
+        ...draft,
+        canvasId: id,
+        invalidationToken: getLocalCanvasSaveInvalidationToken(id),
+      };
+      try {
+        const metadata = await LocalCanvasStorage.flushSave();
+        if (metadata) {
+          return { id: metadata.id, data: draft.data };
+        }
+      } catch {
+        notifySave("已找回未保存的草稿。请重试保存或导出画布。");
+        return { id, data: draft.data };
+      }
+    }
+    if (!record) {
+      LocalCanvasStorage.detachActiveSession();
+      return null;
+    }
+    LocalCanvasStorage.bindLoaded(
+      id,
+      record.metadata.revision,
+      record.data,
+      record.metadata.name,
+    );
+    return { id, data: record.data };
+  };
+
+  static create = async ({
+    id = createLocalCanvasId(),
+    name,
+    data,
+    activate = true,
+  }: CreateCanvasOptions = {}) => {
+    const canvasData = snapshotLocalCanvasData(data);
+    assertImageFiles(canvasData);
+    const metadata = await canvasTransaction("readwrite", async (tx) => {
+      const records = tx.objectStore(directory);
+      const existing: LocalCanvasMetadata | undefined = await readRequest(
+        records.get(id),
+      );
+      if (existing) {
+        const stored = await readRequest(tx.objectStore(scenes).get(id));
+        if (!existing.deleted && isEqual(stored, canvasData)) {
+          return existing;
+        }
+        throw new Error("同一画布标识已有其他内容，请另存。");
+      }
+      let title = name?.trim();
+      if (!title || title === DEFAULT_LOCAL_CANVAS_NAME) {
+        const all: LocalCanvasMetadata[] = await readRequest(records.getAll());
+        const names = new Set(
+          all.filter((item) => !item.deleted).map((item) => item.name),
+        );
+        let number = 1;
+        do {
+          title =
+            number === 1
+              ? DEFAULT_LOCAL_CANVAS_NAME
+              : `${DEFAULT_LOCAL_CANVAS_NAME} ${number}`;
+          number++;
+        } while (names.has(title));
+      }
+      const now = Date.now();
+      const entry: LocalCanvasMetadata = {
+        id,
+        name: title,
+        created: now,
+        updated: now,
+        lastOpened: now,
+        sceneVersion: getCanvasSceneVersion(canvasData),
+        revision: 1,
+      };
+      records.add(entry, id);
+      tx.objectStore(scenes).add(canvasData, id);
+      return entry;
+    });
+    publishLocalCanvasVersionSignal(id, metadata.revision!);
+    publishLocalCanvasListVersionSignal();
+    if (activate) {
+      LocalCanvasStorage.bindLoaded(
+        id,
+        metadata.revision,
+        canvasData,
+        metadata.name,
+      );
+    }
     return metadata;
   };
 
-  static save = async ({
+  static commitCanvas = async ({
     id,
     name,
     data,
     baseVersion,
     invalidationToken,
-  }: SaveCanvasOptions) => {
-    const shouldDiscardSave = () =>
-      shouldDiscardSaveAttempt({ id, baseVersion, invalidationToken });
-
-    if (shouldDiscardSave()) {
-      return null;
+  }: SaveCanvasOptions): Promise<CanvasCommit> => {
+    const submitted = snapshotLocalCanvasData(data);
+    const result = await canvasTransaction<CanvasCommit>(
+      "readwrite",
+      async (tx) => {
+        const records = tx.objectStore(directory);
+        const bodies = tx.objectStore(scenes);
+        const metadata: LocalCanvasMetadata | undefined = await readRequest(
+          records.get(id),
+        );
+        if (!metadata) {
+          return { status: "missing" };
+        }
+        if (metadata.deleted) {
+          return { status: "deleted" };
+        }
+        const current: LocalCanvasData | undefined = await readRequest(
+          bodies.get(id),
+        );
+        if (!current) {
+          return { status: "missing" };
+        }
+        const canvasData = preserveReferencedFiles(submitted, current);
+        const nextName = name?.trim() || metadata.name;
+        if (metadata.name === nextName && isEqual(current, canvasData)) {
+          return { status: "unchanged", metadata };
+        }
+        if (
+          (baseVersion !== undefined && baseVersion !== metadata.revision) ||
+          (invalidationToken !== undefined &&
+            invalidationToken !== getLocalCanvasSaveInvalidationToken(id))
+        ) {
+          return { status: "conflict", revision: metadata.revision! };
+        }
+        assertImageFiles(canvasData);
+        const next = {
+          ...metadata,
+          name: nextName,
+          updated: Date.now(),
+          revision: metadata.revision! + 1,
+          sceneVersion: getCanvasSceneVersion(canvasData),
+        };
+        bodies.put(canvasData, id);
+        records.put(next, id);
+        return { status: "saved", metadata: next };
+      },
+    );
+    if (result.status === "saved") {
+      publishLocalCanvasVersionSignal(id, result.metadata.revision!);
+      publishLocalCanvasListVersionSignal();
     }
+    return result;
+  };
 
-    const now = Date.now();
-    const existingData = await get<LocalCanvasData>(id, dataStore);
-    const canvasData = preserveReferencedFiles(data, existingData);
-    const metadata = await get<LocalCanvasMetadata>(id, metadataStore);
-    if (!metadata || shouldDiscardSave()) {
-      return null;
-    }
-
-    const nextName = name?.trim() || metadata.name || DEFAULT_LOCAL_CANVAS_NAME;
-    // Applying a cross-tab update also fires onChange. Publishing that same
-    // snapshot again can invalidate a pending edit in the originating tab.
-    if (nextName === metadata.name && isEqual(existingData, canvasData)) {
-      return metadata;
-    }
-
-    const nextMetadata: LocalCanvasMetadata = {
-      ...metadata,
-      name: nextName,
-      updated: now,
-      lastOpened: now,
-      sceneVersion: getCanvasSceneVersion(canvasData),
-    };
-
-    await set(id, canvasData, dataStore);
-    if (shouldDiscardSave()) {
-      return null;
-    }
-    await set(id, nextMetadata, metadataStore);
-    if (shouldDiscardSave()) {
-      return null;
-    }
-    publishLocalCanvasVersionSignal(id);
-    publishLocalCanvasListVersionSignal();
-
-    return nextMetadata;
+  static save = async (options: SaveCanvasOptions) => {
+    const result = await LocalCanvasStorage.commitCanvas(options);
+    return "metadata" in result ? result.metadata : null;
   };
 
   static saveActive = async (data: LocalCanvasData) => {
@@ -654,104 +918,219 @@ export class LocalCanvasStorage {
     });
   };
 
+  static hasPending = () => Boolean(LocalCanvasStorage.pendingSave);
+
   static queueSave = ({ id, data }: QueueSaveCanvasOptions) => {
-    if (LocalCanvasStorage.isAutosavePaused(id)) {
+    if (
+      LocalCanvasStorage.isAutosavePaused(id) ||
+      !LocalCanvasStorage.isActiveSession(id)
+    ) {
       return null;
     }
-
-    LocalCanvasStorage.pendingSave = {
-      id,
-      data,
-      baseVersion: readLocalCanvasSyncedStateVersion(id),
+    const previous = LocalCanvasStorage.pendingSave;
+    if (sameDocument(previous?.data ?? LocalCanvasStorage.appliedData, data)) {
+      return id;
+    }
+    const draft: PendingLocalCanvasSave = {
+      canvasId: id,
+      data: snapshotLocalCanvasData(data),
+      name: previous?.name || LocalCanvasStorage.appliedName,
+      copyId: previous?.copyId ?? createLocalCanvasId(),
+      baseVersion:
+        previous?.baseVersion ?? readLocalCanvasSyncedStateVersion(id),
       invalidationToken: getLocalCanvasSaveInvalidationToken(id),
     };
+    LocalCanvasStorage.pendingSave = draft;
+    persistWindowDraft(draft).catch(() =>
+      notifySave("草稿尚未保存，请重试或导出画布。"),
+    );
     LocalCanvasStorage.clearSaveTimer();
     LocalCanvasStorage.saveTimer = setTimeout(() => {
-      LocalCanvasStorage.flushSave().catch((error) => {
-        console.error(error);
-      });
+      LocalCanvasStorage.flushSave().catch(() =>
+        notifySave("保存失败，已保留当前画布。请重试或导出。"),
+      );
     }, LOCAL_CANVAS_AUTOSAVE_TIMEOUT);
-
     return id;
   };
 
   static queueSaveActive = (data: LocalCanvasData) => {
-    const id = LocalCanvasStorage.getActiveSessionId();
-    if (!id) {
-      return null;
-    }
-
-    return LocalCanvasStorage.queueSave({ id, data });
+    const id = LocalCanvasStorage.activeSessionId;
+    return id ? LocalCanvasStorage.queueSave({ id, data }) : null;
   };
 
   static flushSave = async () => {
     LocalCanvasStorage.clearSaveTimer();
-    const pendingSave = LocalCanvasStorage.pendingSave;
-    LocalCanvasStorage.pendingSave = null;
-
-    if (!pendingSave) {
+    if (!LocalCanvasStorage.pendingSave) {
       return LocalCanvasStorage.saveChain;
     }
-
     LocalCanvasStorage.saveChain = LocalCanvasStorage.saveChain
-      .catch((error) => {
-        console.error(error);
-        return null;
-      })
-      .then(() => {
-        if (shouldDiscardSaveAttempt(pendingSave)) {
-          return null;
+      .catch(() => null)
+      .then(async () => {
+        let metadata: LocalCanvasMetadata | null = null;
+        while (LocalCanvasStorage.pendingSave) {
+          const draft = LocalCanvasStorage.pendingSave;
+          const id = draft.canvasId;
+          if (
+            draft.invalidationToken !== getLocalCanvasSaveInvalidationToken(id)
+          ) {
+            return null;
+          }
+          const result = await LocalCanvasStorage.commitCanvas({
+            id,
+            data: draft.data,
+            baseVersion: draft.baseVersion,
+            invalidationToken: draft.invalidationToken,
+          });
+          if (
+            draft.invalidationToken !== getLocalCanvasSaveInvalidationToken(id)
+          ) {
+            return null;
+          }
+          if ("metadata" in result) {
+            metadata = result.metadata;
+          } else {
+            const original = await LocalCanvasStorage.loadRecord(id);
+            const name =
+              original?.metadata.name ||
+              draft.name ||
+              DEFAULT_LOCAL_CANVAS_NAME;
+            metadata = await LocalCanvasStorage.create({
+              id: draft.copyId,
+              name: `${name}（恢复副本）`,
+              data: draft.data,
+              activate: false,
+            });
+          }
+          if (LocalCanvasStorage.isActiveSession(id)) {
+            LocalCanvasStorage.bindLoaded(
+              metadata.id,
+              metadata.revision,
+              draft.data,
+              metadata.name,
+            );
+          }
+          if (metadata.id !== id) {
+            const saved = `编辑已保存在「${metadata.name}」。`;
+            if (result.status === "conflict") {
+              notifySave(`${saved}其他窗口已修改原件。`, { originalId: id });
+            } else if (result.status === "deleted") {
+              notifySave(`${saved}原件可在“最近删除”中恢复。`, {});
+            } else {
+              notifySave(`${saved}原件已无法打开。`, {});
+            }
+          } else if (saveNotice?.failed) {
+            saveNotice = null;
+          }
+          const next = LocalCanvasStorage.pendingSave;
+          if (next === draft) {
+            LocalCanvasStorage.pendingSave = null;
+            await clearWindowDraft(id, draft.copyId);
+          } else if (
+            next &&
+            next.canvasId === id &&
+            next.baseVersion === draft.baseVersion
+          ) {
+            next.canvasId = metadata.id;
+            next.baseVersion = metadata.revision ?? null;
+            next.name = metadata.name;
+            next.invalidationToken = getLocalCanvasSaveInvalidationToken(
+              metadata.id,
+            );
+            await persistWindowDraft(next);
+            if (next.canvasId !== id) {
+              await clearWindowDraft(id, draft.copyId);
+            }
+          }
         }
-        return LocalCanvasStorage.save(pendingSave);
+        return metadata;
       });
-
     return LocalCanvasStorage.saveChain;
   };
 
-  static rename = async (id: LocalCanvasId, name: string) => {
-    const metadata = await get<LocalCanvasMetadata>(id, metadataStore);
-    if (!metadata) {
-      return null;
+  static saveCurrent = async (id: LocalCanvasId, data: LocalCanvasData) => {
+    if (!LocalCanvasStorage.isActiveSession(id)) {
+      throw new Error("画布已切换，请在当前画布上重试。");
     }
-
-    const nextMetadata = {
-      ...metadata,
-      name: name.trim() || metadata.name,
-      updated: Date.now(),
-    };
-
-    await set(id, nextMetadata, metadataStore);
-    publishLocalCanvasListVersionSignal();
-    return nextMetadata;
+    LocalCanvasStorage.queueSave({ id, data });
+    if (LocalCanvasStorage.hasPending()) {
+      const metadata = await LocalCanvasStorage.flushSave();
+      if (metadata) {
+        return { metadata, recovered: metadata.id !== id };
+      }
+    }
+    const current = await LocalCanvasStorage.loadRecord(id);
+    if (!current) {
+      throw new Error("原画布已被移除，请保留当前内容并另存。");
+    }
+    return { metadata: current.metadata, recovered: false };
   };
 
-  static touch = async (id: LocalCanvasId) => {
-    const metadata = await get<LocalCanvasMetadata>(id, metadataStore);
-    if (!metadata) {
-      return null;
+  private static changeMetadata = async (
+    id: LocalCanvasId,
+    operation: "rename" | "touch" | "delete" | "restore",
+    expectedRevision?: number,
+    name?: string,
+  ) => {
+    const entry = await canvasTransaction("readwrite", async (tx) => {
+      const records = tx.objectStore(directory);
+      const current: LocalCanvasMetadata | undefined = await readRequest(
+        records.get(id),
+      );
+      if (!current) {
+        throw new Error("找不到这张画布。");
+      }
+      if (
+        expectedRevision !== undefined &&
+        current.revision !== expectedRevision
+      ) {
+        throw new Error("画布已在其他窗口更改，请重新确认。");
+      }
+      if (current.deleted && operation !== "restore") {
+        throw new Error("这张画布已删除，可在最近删除中恢复。");
+      }
+      if (operation === "restore" && !current.deleted) {
+        return current;
+      }
+      const next = { ...current };
+      if (operation === "touch") {
+        next.lastOpened = Date.now();
+      } else {
+        next.revision = current.revision! + 1;
+        next.updated = Date.now();
+        if (operation === "rename") {
+          next.name = name?.trim() || current.name;
+        } else {
+          next.deleted = operation === "delete";
+        }
+      }
+      records.put(next, id);
+      return next;
+    });
+    if (operation === "delete") {
+      publishLocalCanvasDeleteSignal(id, entry.revision!);
+    } else if (operation !== "touch") {
+      const applied =
+        operation === "rename" &&
+        readLocalCanvasSyncedStateVersion(id) === entry.revision! - 1;
+      publishLocalCanvasVersionSignal(id, entry.revision!, applied);
     }
-
-    const nextMetadata = {
-      ...metadata,
-      lastOpened: Date.now(),
-    };
-
-    await set(id, nextMetadata, metadataStore);
     publishLocalCanvasListVersionSignal();
-    LocalCanvasStorage.setActiveId(id);
-    markLocalCanvasVersionSynced(id);
-
-    return nextMetadata;
+    return entry;
   };
 
-  static delete = async (id: LocalCanvasId) => {
+  static rename = (
+    id: LocalCanvasId,
+    name: string,
+    expectedRevision?: number,
+  ) => LocalCanvasStorage.changeMetadata(id, "rename", expectedRevision, name);
+  static touch = (id: LocalCanvasId) =>
+    LocalCanvasStorage.changeMetadata(id, "touch");
+  static restore = (id: LocalCanvasId) =>
+    LocalCanvasStorage.changeMetadata(id, "restore");
+
+  static delete = async (id: LocalCanvasId, expectedRevision?: number) => {
+    await LocalCanvasStorage.changeMetadata(id, "delete", expectedRevision);
     LocalCanvasStorage.discardPendingSave(id);
-    await LocalCanvasStorage.waitForPendingSaves();
-    await del(id, dataStore);
-    await del(id, metadataStore);
-    publishLocalCanvasDeleteSignal(id);
-    publishLocalCanvasListVersionSignal();
-
     const canvases = await LocalCanvasStorage.list();
     const activeId = LocalCanvasStorage.getActiveId();
     const activeSessionId = LocalCanvasStorage.getActiveSessionId();
@@ -782,10 +1161,13 @@ export class LocalCanvasStorage {
       return null;
     }
 
-    const localData = importFromLocalStorage();
+    await LocalCanvasStorage.anonymousWrite;
+    const windowDraft = await readWindowDraft(null);
+    const localData: LocalCanvasData =
+      windowDraft?.data ?? importFromLocalStorage();
     const elements = (localData.elements || []) as ExcalidrawElement[];
-    const fileIds = getImageFileIds(elements);
-    const files: BinaryFiles = {};
+    const files: BinaryFiles = { ...localData.files };
+    const fileIds = getImageFileIds(elements).filter((id) => !files[id]);
 
     if (fileIds.length) {
       const { loadedFiles } = await LocalData.fileStorage.getFiles(fileIds);
@@ -795,6 +1177,7 @@ export class LocalCanvasStorage {
     }
 
     const metadata = await LocalCanvasStorage.create({
+      id: windowDraft?.copyId ?? ("legacy-singleton" as LocalCanvasId),
       name: DEFAULT_LOCAL_CANVAS_NAME,
       data: {
         elements,

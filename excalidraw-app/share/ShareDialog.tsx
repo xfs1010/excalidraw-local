@@ -64,6 +64,36 @@ const ActiveRoomDialog = ({
   handleClose: () => void;
 }) => {
   const { t } = useI18n();
+  const [copies, setCopies] = useState<{ id: string; created: number }[]>([]);
+  const [saveStatus, setSaveStatus] = useState(collabAPI.getRoomSaveStatus);
+  useEffect(() => {
+    const ownerWindow = ref.current?.ownerDocument.defaultView;
+    if (ownerWindow) {
+      const timer = ownerWindow.setInterval(
+        () => setSaveStatus(collabAPI.getRoomSaveStatus()),
+        1000,
+      );
+      return () => ownerWindow.clearInterval(timer);
+    }
+  }, [collabAPI]);
+  useEffect(() => {
+    let active = true;
+    collabAPI
+      .listRecoveryCopies()
+      .then((list) => {
+        if (active) {
+          setCopies(list);
+        }
+      })
+      .catch((error) => {
+        if (active) {
+          collabAPI.setCollabError(error.message);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeRoomLink, collabAPI]);
   const [, setJustCopied] = useState(false);
   const timerRef = useRef<number>(0);
   const ref = useRef<HTMLInputElement>(null);
@@ -144,6 +174,13 @@ const ActiveRoomDialog = ({
         />
       </div>
       <QRCode value={activeRoomLink} />
+      <p role="status">
+        {saveStatus === "pending"
+          ? "尚未连接房间"
+          : saveStatus === "saved"
+          ? "房间画布及图片已保存"
+          : "正在保存房间画布及图片"}
+      </p>
       <div className="ShareDialog__active__description">
         <p>
           <span
@@ -158,6 +195,21 @@ const ActiveRoomDialog = ({
         <p>{t("roomDialog.desc_exitSession")}</p>
       </div>
 
+      {copies.map((copy) => (
+        <button
+          key={copy.id}
+          type="button"
+          onClick={() => {
+            collabAPI.downloadRecoveryCopy(copy.id).catch((error) => {
+              if (error.name !== "AbortError") {
+                collabAPI.setCollabError(error.message);
+              }
+            });
+          }}
+        >
+          下载恢复稿 · {new Date(copy.created).toLocaleString()}
+        </button>
+      ))}
       <div className="ShareDialog__active__actions">
         <FilledButton
           size="large"
@@ -165,10 +217,9 @@ const ActiveRoomDialog = ({
           color="danger"
           label={t("roomDialog.button_stopSession")}
           icon={playerStopFilledIcon}
-          onClick={() => {
+          onClick={async () => {
             trackEvent("share", "room closed");
-            collabAPI.stopCollaboration();
-            if (!collabAPI.isCollaborating()) {
+            if (await collabAPI.stopCollaboration()) {
               handleClose();
             }
           }}

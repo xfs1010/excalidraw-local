@@ -74,6 +74,175 @@ const clearCanvases = async () => {
 };
 
 describe("LocalCanvasStorage", () => {
+  test("the first remote image placeholder cannot become an incomplete local copy", async () => {
+    const image = { ...createImageElement("loading"), fileId: null };
+    const data = { ...emptyCanvasData, elements: [image] };
+    const records = await LocalCanvasStorage.list();
+    await expect(
+      LocalCanvasStorage.create({ name: "尚在下载", data }),
+    ).rejects.toThrow(/图片尚未载入/);
+    expect(await LocalCanvasStorage.list()).toEqual(records);
+    await LocalCanvasStorage.saveAnonymous(emptyCanvasData);
+    await expect(LocalCanvasStorage.saveAnonymous(data)).rejects.toThrow(
+      /图片尚未载入/,
+    );
+    expect((await LocalCanvasStorage.loadAnonymous()).elements).toEqual([]);
+  });
+
+  test("repeating an empty creation snapshot does not advance the revision", async () => {
+    const canvas = await LocalCanvasStorage.create({ data: emptyCanvasData });
+    const repeat = await LocalCanvasStorage.commitCanvas({
+      id: canvas.id,
+      data: emptyCanvasData,
+      baseVersion: canvas.revision,
+    });
+    expect(repeat).toMatchObject({
+      status: "unchanged",
+      metadata: { revision: canvas.revision },
+    });
+  });
+  test("an in-flight creation keeps the geometry submitted even if the editor mutates the same object", async () => {
+    const element = { ...createImageElement("moving"), width: 17 };
+    const writing = LocalCanvasStorage.create({
+      data: {
+        ...emptyCanvasData,
+        elements: [element],
+        files: { moving: createImageFile("moving") },
+      },
+    });
+    element.width = 70;
+    const entry = await writing;
+    expect((await LocalCanvasStorage.load(entry.id))?.elements?.[0].width).toBe(
+      17,
+    );
+  });
+  test("a conflicting writer receives the revision actually committed to the original", async () => {
+    const canvas = await LocalCanvasStorage.create({ name: "original" });
+    const renamed = await LocalCanvasStorage.rename(
+      canvas.id,
+      "renamed",
+      canvas.revision,
+    );
+    await expect(
+      LocalCanvasStorage.commitCanvas({
+        id: canvas.id,
+        baseVersion: canvas.revision,
+        data: emptyCanvasData,
+        name: "other",
+      }),
+    ).resolves.toMatchObject({
+      status: "conflict",
+      revision: renamed.revision,
+    });
+  });
+  test("renaming a directory entry cannot mark unseen remote content as applied", async () => {
+    const original = await LocalCanvasStorage.create({ name: "first" });
+    const remote = await LocalCanvasStorage.save({
+      id: original.id,
+      data: {
+        ...emptyCanvasData,
+        elements: [createImageElement("remote")],
+        files: { remote: createImageFile("remote") },
+      },
+    });
+    LocalCanvasStorage.markSavedStateSynced(original.id, original.revision);
+    await LocalCanvasStorage.rename(original.id, "renamed", remote!.revision);
+    await LocalCanvasStorage.saveIfSynced({
+      id: original.id,
+      data: emptyCanvasData,
+    });
+    expect((await LocalCanvasStorage.load(original.id))?.files).toHaveProperty(
+      "remote",
+    );
+  });
+  test("only one writer commits two different changes based on the same revision", async () => {
+    const original = await LocalCanvasStorage.create({ name: "Original" });
+    const baseVersion = LocalCanvasStorage.getSavedStateVersion(original.id);
+    const write = (name: string) =>
+      LocalCanvasStorage.save({
+        id: original.id,
+        baseVersion,
+        name,
+        data: {
+          ...emptyCanvasData,
+          elements: [createImageElement(name)],
+          files: { [name]: createImageFile(name) },
+        },
+      });
+    const results = await Promise.all([write("first"), write("second")]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(
+      (await LocalCanvasStorage.list()).find((item) => item.id === original.id)
+        ?.name,
+    ).toBe(results.find(Boolean)?.name);
+    expect(
+      Object.keys((await LocalCanvasStorage.load(original.id))?.files || {}),
+    ).toEqual([results.find(Boolean)?.name]);
+  });
+
+  test("a missing referenced image prevents the whole save", async () => {
+    const original = await LocalCanvasStorage.create({ name: "Before" });
+    await expect(
+      LocalCanvasStorage.save({
+        id: original.id,
+        name: "After",
+        data: { ...emptyCanvasData, elements: [createImageElement("missing")] },
+      }),
+    ).rejects.toThrow();
+    expect((await LocalCanvasStorage.load(original.id))?.elements).toEqual([]);
+    expect(
+      (await LocalCanvasStorage.list()).find((item) => item.id === original.id)
+        ?.name,
+    ).toBe("Before");
+  });
+
+  test("delete and restore retain the original id and image bytes", async () => {
+    const file = createImageFile("original");
+    const data = {
+      ...emptyCanvasData,
+      elements: [createImageElement("original")],
+      files: { original: file },
+    };
+    const original = await LocalCanvasStorage.create({ name: "Drawing", data });
+    await LocalCanvasStorage.delete(original.id);
+    expect(await LocalCanvasStorage.load(original.id)).toBeNull();
+    expect(await LocalCanvasStorage.listDeleted()).toContainEqual(
+      expect.objectContaining({ id: original.id }),
+    );
+    await Promise.all([
+      LocalCanvasStorage.restore(original.id),
+      LocalCanvasStorage.restore(original.id),
+    ]);
+    expect(
+      (await LocalCanvasStorage.list()).filter(
+        (item) => item.id === original.id,
+      ),
+    ).toHaveLength(1);
+    expect((await LocalCanvasStorage.load(original.id))?.files).toEqual(
+      data.files,
+    );
+  });
+
+  test("concurrent unnamed creations get different names", async () => {
+    const pair = await Promise.all([
+      LocalCanvasStorage.create(),
+      LocalCanvasStorage.create(),
+    ]);
+    expect(pair[0].name).not.toBe(pair[1].name);
+  });
+  test("opening the library saves this window's anonymous drawing and its image", async () => {
+    const file = createImageFile("anonymous");
+    LocalCanvasStorage.saveAnonymous({
+      ...emptyCanvasData,
+      elements: [createImageElement("anonymous")],
+      files: { anonymous: file },
+    });
+    const id = await LocalCanvasStorage.ensureMigratedFromSingleton();
+    expect(id).toBeTruthy();
+    expect((await LocalCanvasStorage.load(id!))?.files).toEqual({
+      anonymous: file,
+    });
+  });
   beforeEach(async () => {
     await clearCanvases();
   });
@@ -351,7 +520,11 @@ describe("LocalCanvasStorage", () => {
     const remoteElement = createImageElement("remote");
     await LocalCanvasStorage.save({
       id: canvas.id,
-      data: { ...emptyCanvasData, elements: [remoteElement] },
+      data: {
+        ...emptyCanvasData,
+        elements: [remoteElement],
+        files: { remote: createImageFile("remote") },
+      },
     });
     LocalCanvasStorage.markSavedStateSynced(canvas.id, originalVersion);
 
@@ -561,7 +734,7 @@ describe("LocalCanvasStorage", () => {
     await expect(LocalCanvasStorage.list()).resolves.toHaveLength(0);
   });
 
-  test("a tombstone hides stale data and metadata left behind by a racing save", async () => {
+  test("a delayed deletion notification cannot hide a live database record", async () => {
     const metadata = await LocalCanvasStorage.create({
       name: "Racing delete",
       data: {
@@ -580,8 +753,10 @@ describe("LocalCanvasStorage", () => {
     );
 
     expect(LocalCanvasStorage.isSavedStateDeleted(metadata.id)).toBe(true);
-    await expect(LocalCanvasStorage.load(metadata.id)).resolves.toBeNull();
-    await expect(LocalCanvasStorage.list()).resolves.toEqual([]);
+    await expect(LocalCanvasStorage.load(metadata.id)).resolves.toHaveProperty(
+      "files.racing-file",
+    );
+    await expect(LocalCanvasStorage.list()).resolves.toContainEqual(metadata);
   });
 
   test("local canvas metadata mutations publish a list version signal", async () => {

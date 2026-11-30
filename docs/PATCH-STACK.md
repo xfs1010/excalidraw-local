@@ -17,10 +17,7 @@ This project keeps local behavior as small, reviewable patches above official Ex
 5. Local Docker Compose path for the app, local-store, official room server, and persistent `local-store-data` volume.
 6. Cross-tab local-canvas version signaling, delete tombstones, and stale-save rejection for active local canvases.
 
-The sidebar uses the canvas selected in its own tab. Reapplying the same stored
-snapshot does not publish a new revision. The shared `withInternalFallback`
-component tracks mounted host overrides per editor so a default sidebar cannot
-cover the local-canvas tab when the phone layout mounts in a different order.
+The sidebar uses the canvas selected in its own tab. Reapplying the same stored snapshot does not publish a new revision. The shared `withInternalFallback` component tracks mounted host overrides per editor so a default sidebar cannot cover the local-canvas tab when the phone layout mounts in a different order.
 
 ## Patch Files
 
@@ -50,11 +47,11 @@ cover the local-canvas tab when the phone layout mounts in a different order.
 - When a local canvas is active, it is the startup and autosave source of truth; singleton localStorage tab sync must not overwrite it.
 - Active local-canvas autosave must use the tab-scoped active session id, not the shared last-active localStorage key.
 - Active local-canvas sync must re-check the tab-scoped active session before and after async IndexedDB loads; a stale cross-tab load must not apply into a different active canvas.
-- Local-canvas saves, including explicit manual saves, must reject stale base versions so an older tab cannot overwrite a newer tab's canvas state.
+- Check the base revision in the same transaction that commits the scene and its directory entry. Preserve divergent local edits as separate recovery copies.
 - Local-canvas deletes must publish tombstones and list-version updates; stale metadata or queued saves must not resurrect deleted canvases.
 - Local-canvas autosave must be queued/debounced and flushed before unload, visibility transitions, and manual local-canvas operations.
 - Multi-canvas migration must not auto-select an existing canvas after the active canvas was deliberately cleared by an external scene.
-- Local-canvas dialogs are custom app dialogs. Backdrop clicks do not close them; explicit controls and `Esc` close them.
+- Local-canvas dialogs close on confirmation, cancel, Escape, or a click on the backdrop. Dismissing a dialog leaves the original intact.
 - Room snapshots stored in `services/local-store` must validate the encrypted `{ sceneVersion, iv, ciphertext }` JSON shape.
 - Docker Compose is a local development/operator path in `docker-compose.local.yml`; it must not replace the upstream-looking `docker-compose.yml`.
 - Compose build args must stay browser-visible: `VITE_APP_LOCAL_STORAGE_BACKEND_URL=http://localhost:8081` and `VITE_APP_WS_SERVER_URL=http://localhost:3002`.

@@ -1,4 +1,9 @@
-import { DefaultSidebar, Sidebar, THEME } from "@excalidraw/excalidraw";
+import {
+  DefaultSidebar,
+  Sidebar,
+  THEME,
+  useEditorInterface,
+} from "@excalidraw/excalidraw";
 import {
   file as fileIcon,
   messageCircleIcon,
@@ -73,11 +78,14 @@ const SidebarPromoCopy = (props: SidebarPromoCopyProps) => {
 export const AppSidebar = ({
   excalidrawAPI,
   isCollaborating,
+  onLocalCopySaved,
 }: {
   excalidrawAPI: ExcalidrawImperativeAPI | null;
   isCollaborating: boolean;
+  onLocalCopySaved?: () => Promise<boolean>;
 }) => {
   const { theme, openSidebar } = useUIAppState();
+  const isMobile = useEditorInterface().formFactor === "phone";
 
   return (
     <DefaultSidebar closeOnOutsideClick={openSidebar?.tab !== "local-canvases"}>
@@ -85,6 +93,8 @@ export const AppSidebar = ({
         {excalidrawAPI && (
           <Sidebar.TabTrigger
             tab="local-canvases"
+            title="本地画布"
+            aria-label="本地画布"
             style={{ opacity: openSidebar?.tab === "local-canvases" ? 1 : 0.4 }}
           >
             {fileIcon}
@@ -129,6 +139,8 @@ export const AppSidebar = ({
           <LocalCanvases
             excalidrawAPI={excalidrawAPI}
             isCollaborating={isCollaborating}
+            isMobile={isMobile}
+            onLocalCopySaved={onLocalCopySaved}
           />
         </Sidebar.Tab>
       )}

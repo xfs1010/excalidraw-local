@@ -75,6 +75,7 @@ describe("collaboration", () => {
 
     await render(<ExcalidrawApp />);
 
+    await waitFor(() => expect(h.state.isLoading).toBe(false));
     h.store.onStoreIncrementEmitter.on((increment) => {
       if (StoreIncrement.isDurable(increment)) {
         durableIncrements.push(increment);

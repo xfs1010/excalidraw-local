@@ -53,7 +53,6 @@ import {
   restoreAppState,
   restoreElements,
 } from "@excalidraw/excalidraw/data/restore";
-import { newElementWith } from "@excalidraw/element";
 import { isInitializedImageElement } from "@excalidraw/element";
 import clsx from "clsx";
 import {
@@ -117,12 +116,10 @@ import {
 
 import { updateStaleImageStatuses } from "./data/FileManager";
 import { FileStatusStore } from "./data/fileStatusStore";
-import {
-  importFromLocalStorage,
-  importUsernameFromLocalStorage,
-} from "./data/localStorage";
+import { importUsernameFromLocalStorage } from "./data/localStorage";
 import {
   LocalCanvasStorage,
+  LOCAL_CANVAS_SAVE_NOTICE,
   createLocalCanvasData,
 } from "./data/localCanvasStorage";
 
@@ -221,6 +218,9 @@ const shareableLinkConfirmDialog = {
 const initializeScene = async (opts: {
   collabAPI: CollabAPI | null;
   excalidrawAPI: ExcalidrawImperativeAPI;
+  current: () => boolean;
+  returnUrl?: string;
+  reportError: (message: string) => void;
 }): Promise<
   { scene: ExcalidrawInitialDataState | null } & (
     | { isExternalScene: true; id: string; key: string }
@@ -234,8 +234,15 @@ const initializeScene = async (opts: {
   );
   const externalUrlMatch = window.location.hash.match(/^#url=(.*)$/);
 
-  const activeLocalCanvas = await LocalCanvasStorage.loadActive();
-  const localDataState = activeLocalCanvas?.data ?? importFromLocalStorage();
+  const requestedRoom = getCollaborationLinkData(window.location.href);
+  if (!id && !jsonBackendMatch && !externalUrlMatch && !requestedRoom) {
+    LocalCanvasStorage.leaveExternalScene();
+  }
+  const activeLocalCanvas = LocalCanvasStorage.isExternalScene()
+    ? null
+    : await LocalCanvasStorage.loadActive(opts.current);
+  const localDataState =
+    activeLocalCanvas?.data ?? (await LocalCanvasStorage.loadAnonymous());
 
   let scene: ExcalidrawInitialDataState & {
     scrollToContent?: boolean;
@@ -245,14 +252,38 @@ const initializeScene = async (opts: {
       deleteInvisibleElements: true,
     }),
     appState: restoreAppState(localDataState?.appState, null),
-    files: activeLocalCanvas?.data.files ?? {},
+    files: ("files" in localDataState ? localDataState.files : {}) ?? {},
   };
 
-  let roomLinkData = getCollaborationLinkData(window.location.href);
+  const cancelled = { scene: null, isExternalScene: false } as const;
+  if (!opts.current()) {
+    return cancelled;
+  }
+  const returnToOriginal = async (error?: string) => {
+    if (!opts.current()) {
+      return cancelled;
+    }
+    if (error) {
+      opts.reportError(error);
+    }
+    if (opts.returnUrl) {
+      window.history.replaceState({}, APP_NAME, opts.returnUrl);
+      return cancelled;
+    }
+    const localUrl = new URL(window.location.href);
+    localUrl.hash = "";
+    localUrl.searchParams.delete("id");
+    window.history.replaceState({}, APP_NAME, localUrl);
+    LocalCanvasStorage.leaveExternalScene();
+    const original = await LocalCanvasStorage.loadActive(opts.current);
+    return { scene: original?.data ?? scene, isExternalScene: false as const };
+  };
+  const roomLinkData = requestedRoom;
   const isExternalScene = !!(id || jsonBackendMatch || roomLinkData);
   if (isExternalScene) {
     if (
       // don't prompt if scene is empty
+      LocalCanvasStorage.isExternalScene() ||
       !scene.elements?.length ||
       // don't prompt for collab scenes because we don't override local storage
       roomLinkData ||
@@ -265,6 +296,9 @@ const initializeScene = async (opts: {
           jsonBackendMatch[2],
         );
 
+        if (!Array.isArray(imported.elements) && !imported.appState) {
+          return returnToOriginal(t("alerts.importBackendFailed"));
+        }
         scene = {
           elements: bumpElementVersions(
             restoreElements(imported.elements, null, {
@@ -283,10 +317,10 @@ const initializeScene = async (opts: {
         };
       }
       scene.scrollToContent = true;
-      LocalCanvasStorage.setActiveId(null);
-      if (!roomLinkData) {
-        window.history.replaceState({}, APP_NAME, window.location.origin);
+      if (!opts.current()) {
+        return cancelled;
       }
+      await LocalCanvasStorage.enterExternalScene();
     } else {
       // https://github.com/excalidraw/excalidraw/issues/1919
       if (document.hidden) {
@@ -301,12 +335,9 @@ const initializeScene = async (opts: {
         });
       }
 
-      roomLinkData = null;
-      window.history.replaceState({}, APP_NAME, window.location.origin);
+      return returnToOriginal();
     }
   } else if (externalUrlMatch) {
-    window.history.replaceState({}, APP_NAME, window.location.origin);
-
     const url = externalUrlMatch[1];
     try {
       const request = await fetch(window.decodeURIComponent(url));
@@ -315,18 +346,15 @@ const initializeScene = async (opts: {
         !scene.elements?.length ||
         (await openConfirmModal(shareableLinkConfirmDialog))
       ) {
-        LocalCanvasStorage.setActiveId(null);
+        if (!opts.current()) {
+          return cancelled;
+        }
+        await LocalCanvasStorage.enterExternalScene();
         return { scene: data, isExternalScene };
       }
-    } catch (error: any) {
-      return {
-        scene: {
-          appState: {
-            errorMessage: t("alerts.invalidSceneUrl"),
-          },
-        },
-        isExternalScene,
-      };
+      return returnToOriginal();
+    } catch {
+      return returnToOriginal(t("alerts.invalidSceneUrl"));
     }
   }
 
@@ -334,7 +362,6 @@ const initializeScene = async (opts: {
     const { excalidrawAPI } = opts;
 
     const scene = await opts.collabAPI.startCollaboration(roomLinkData);
-    LocalCanvasStorage.setActiveId(null);
 
     return {
       // when collaborating, the state may have already been updated at this
@@ -365,6 +392,13 @@ const initializeScene = async (opts: {
       key: roomLinkData.roomKey,
     };
   } else if (scene) {
+    if (!isExternalScene && activeLocalCanvas) {
+      LocalCanvasStorage.rememberRendered(activeLocalCanvas.id, {
+        elements: scene.elements,
+        appState: scene.appState,
+        files: scene.files,
+      });
+    }
     return isExternalScene && jsonBackendMatch
       ? {
           scene,
@@ -400,6 +434,11 @@ const ExcalidrawWrapper = () => {
       resolvablePromise<ExcalidrawInitialDataState | null>();
   }
 
+  const sceneReady = useRef(false);
+  const initialRenderFor =
+    useRef<ReturnType<typeof LocalCanvasStorage.getActiveSessionId>>(null);
+  const sceneRequest = useRef(0);
+  const wrapper = useRef<HTMLDivElement>(null);
   const debugCanvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -486,6 +525,13 @@ const ExcalidrawWrapper = () => {
         return;
       }
 
+      const generation = sceneRequest.current;
+      const source = LocalCanvasStorage.getActiveSessionId();
+      const href = wrapper.current?.ownerDocument.defaultView?.location.href;
+      const current = () =>
+        generation === sceneRequest.current &&
+        LocalCanvasStorage.getActiveSessionId() === source &&
+        wrapper.current?.ownerDocument.defaultView?.location.href === href;
       if (collabAPI?.isCollaborating()) {
         if (data.scene.elements) {
           collabAPI
@@ -494,6 +540,9 @@ const ExcalidrawWrapper = () => {
               forceFetchFiles: true,
             })
             .then(({ loadedFiles, erroredFiles }) => {
+              if (!current()) {
+                return;
+              }
               excalidrawAPI.addFiles(loadedFiles);
               updateStaleImageStatuses({
                 excalidrawAPI,
@@ -531,6 +580,9 @@ const ExcalidrawWrapper = () => {
             data.key,
             fileIds,
           ).then(({ loadedFiles, erroredFiles }) => {
+            if (!current()) {
+              return;
+            }
             excalidrawAPI.addFiles(loadedFiles);
             updateStaleImageStatuses({
               excalidrawAPI,
@@ -549,6 +601,9 @@ const ExcalidrawWrapper = () => {
             LocalData.fileStorage
               .getFiles(fileIds)
               .then(async ({ loadedFiles, erroredFiles }) => {
+                if (!current()) {
+                  return;
+                }
                 if (loadedFiles.length) {
                   excalidrawAPI.addFiles(loadedFiles);
                 }
@@ -559,11 +614,6 @@ const ExcalidrawWrapper = () => {
                 });
               });
           }
-          // on fresh load, clear unused files from IDB (from previous
-          // session)
-          LocalData.fileStorage.clearObsoleteFiles({
-            currentFileIds: fileIds,
-          });
         }
       }
     },
@@ -575,35 +625,77 @@ const ExcalidrawWrapper = () => {
       return;
     }
 
-    initializeScene({ collabAPI, excalidrawAPI }).then(async (data) => {
-      loadImages(data, /* isInitialLoad */ true);
-      initialStatePromiseRef.current.promise.resolve(data.scene);
-    });
-
-    const onHashChange = async (event: HashChangeEvent) => {
-      event.preventDefault();
-      const libraryUrlTokens = parseLibraryTokensFromUrl();
-      if (!libraryUrlTokens) {
+    let mounted = true;
+    const ownerDocument = wrapper.current!.ownerDocument;
+    const ownerWindow = ownerDocument.defaultView!;
+    const openScene = async (first: boolean, event?: HashChangeEvent) => {
+      const request = ++sceneRequest.current;
+      // A user can still draw while a share is downloading. Keep saving to
+      // the current origin until enterExternalScene flushes and detaches it.
+      sceneReady.current = Boolean(
+        event &&
+          !LocalCanvasStorage.isExternalScene() &&
+          /^(#json=|#url=|#room=)/.test(ownerWindow.location.hash),
+      );
+      try {
+        await LocalCanvasStorage.flushSave();
         if (
+          event &&
           collabAPI?.isCollaborating() &&
-          !isCollaborationLink(window.location.href)
+          getCollaborationLinkData(event.oldURL)?.roomId !==
+            getCollaborationLinkData(ownerWindow.location.href)?.roomId
         ) {
-          collabAPI.stopCollaboration(false);
-        }
-        excalidrawAPI.updateScene({ appState: { isLoading: true } });
-
-        initializeScene({ collabAPI, excalidrawAPI }).then((data) => {
-          loadImages(data);
-          if (data.scene) {
-            excalidrawAPI.updateScene({
-              elements: restoreElements(data.scene.elements, null, {
-                repairBindings: true,
-              }),
-              appState: restoreAppState(data.scene.appState, null),
-              captureUpdate: CaptureUpdateAction.IMMEDIATELY,
-            });
+          if (!(await collabAPI.stopCollaboration(false))) {
+            ownerWindow.history.replaceState({}, "", event.oldURL);
+            sceneReady.current = true;
+            return;
           }
+        }
+        const data = await initializeScene({
+          collabAPI,
+          excalidrawAPI,
+          current: () => mounted && request === sceneRequest.current,
+          returnUrl: event?.oldURL,
+          reportError: setErrorMessage,
         });
+        if (!mounted || request !== sceneRequest.current) {
+          return;
+        }
+        loadImages(data, first);
+        if (data.scene && !LocalCanvasStorage.isExternalScene()) {
+          initialRenderFor.current = LocalCanvasStorage.getActiveSessionId();
+        }
+        if (first) {
+          initialStatePromiseRef.current.promise.resolve(data.scene);
+        } else if (data.scene) {
+          excalidrawAPI.updateScene({
+            elements: restoreElements(data.scene.elements, null, {
+              repairBindings: true,
+            }),
+            appState: restoreAppState(data.scene.appState, null),
+            captureUpdate: CaptureUpdateAction.NEVER,
+          });
+          excalidrawAPI.history.clear();
+        }
+        sceneReady.current = true;
+      } catch (error) {
+        if (!mounted || request !== sceneRequest.current) {
+          return;
+        }
+        const message = error instanceof Error ? error.message : String(error);
+        setErrorMessage(`${message} 请保留当前窗口，处理后刷新重试。`);
+        if (first) {
+          initialStatePromiseRef.current.promise.resolve(null);
+        } else if (event) {
+          ownerWindow.history.replaceState({}, "", event.oldURL);
+          sceneReady.current = true;
+        }
+      }
+    };
+    void openScene(true);
+    const onHashChange = (event: HashChangeEvent) => {
+      if (!parseLibraryTokensFromUrl()) {
+        void openScene(false, event);
       }
     };
 
@@ -615,105 +707,85 @@ const ExcalidrawWrapper = () => {
         !document.hidden &&
         ((collabAPI && !collabAPI.isCollaborating()) || isCollabDisabled)
       ) {
+        if (!sceneReady.current || LocalCanvasStorage.isExternalScene()) {
+          return;
+        }
         const activeLocalCanvasId = LocalCanvasStorage.getActiveSessionId();
         if (activeLocalCanvasId) {
-          const activeLocalCanvasVersion =
-            LocalCanvasStorage.getSavedStateVersion(activeLocalCanvasId);
-          if (LocalCanvasStorage.isSavedStateDeleted(activeLocalCanvasId)) {
-            LocalCanvasStorage.detachActiveSession(activeLocalCanvasId);
-            excalidrawAPI.resetScene();
-            excalidrawAPI.history.clear();
-            return;
-          }
-
-          if (
-            LocalCanvasStorage.isSavedStateNewer(
+          const generation = sceneRequest.current;
+          const refresh = async () => {
+            // Reading the stored record also covers a missed cross-window notification.
+            await LocalCanvasStorage.flushSave();
+            const record = await LocalCanvasStorage.loadRecord(
               activeLocalCanvasId,
-              activeLocalCanvasVersion,
-            )
-          ) {
-            LocalCanvasStorage.discardPendingSave(activeLocalCanvasId);
-            LocalCanvasStorage.pauseAutosave(activeLocalCanvasId);
-            LocalCanvasStorage.waitForPendingSaves()
-              .then(() => {
-                if (
-                  !LocalCanvasStorage.isActiveSession(activeLocalCanvasId) ||
-                  LocalCanvasStorage.isSavedStateDeleted(activeLocalCanvasId)
-                ) {
-                  return null;
-                }
-                return LocalCanvasStorage.load(activeLocalCanvasId);
-              })
-              .then((data) => {
-                if (!LocalCanvasStorage.isActiveSession(activeLocalCanvasId)) {
-                  return;
-                }
-
-                if (
-                  LocalCanvasStorage.isSavedStateDeleted(activeLocalCanvasId)
-                ) {
-                  LocalCanvasStorage.detachActiveSession(activeLocalCanvasId);
-                  excalidrawAPI.resetScene();
-                  excalidrawAPI.history.clear();
-                  return;
-                }
-
-                if (!data) {
-                  LocalCanvasStorage.detachActiveSession(activeLocalCanvasId);
-                  excalidrawAPI.resetScene();
-                  excalidrawAPI.history.clear();
-                  return;
-                }
-
-                const files = data.files || {};
-                if (Object.keys(files).length) {
-                  excalidrawAPI.addFiles(Object.values(files));
-                }
-
-                excalidrawAPI.updateScene({
-                  elements: restoreElements(data.elements, null, {
-                    repairBindings: true,
-                  }),
-                  appState: restoreAppState(
-                    data.appState,
-                    excalidrawAPI.getAppState(),
-                  ),
-                  captureUpdate: CaptureUpdateAction.NEVER,
-                });
-                LocalCanvasStorage.markSavedStateSynced(
-                  activeLocalCanvasId,
-                  activeLocalCanvasVersion,
-                );
-                if (LocalCanvasStorage.isSavedStateNewer(activeLocalCanvasId)) {
-                  syncData();
-                }
-              })
-              .catch((error) => {
-                console.error(error);
-              })
-              .finally(() => {
-                LocalCanvasStorage.resumeAutosave(activeLocalCanvasId);
+            );
+            if (
+              !LocalCanvasStorage.isActiveSession(activeLocalCanvasId) ||
+              !mounted ||
+              generation !== sceneRequest.current ||
+              !sceneReady.current
+            ) {
+              return;
+            }
+            if (LocalCanvasStorage.hasPending()) {
+              syncData();
+              return;
+            }
+            if (!record) {
+              LocalCanvasStorage.detachActiveSession(activeLocalCanvasId);
+              excalidrawAPI.setToast({
+                message: "此画布已移除。如需保留当前内容，请另存为本地画布。",
               });
-          }
+              return;
+            }
+            if (
+              record.metadata.revision === undefined ||
+              !LocalCanvasStorage.isSavedStateNewer(
+                activeLocalCanvasId,
+                record.metadata.revision,
+              )
+            ) {
+              return;
+            }
+            LocalCanvasStorage.pauseAutosave(activeLocalCanvasId);
+            try {
+              const { data, metadata } = record;
+              const elements = restoreElements(data.elements, null, {
+                repairBindings: true,
+              });
+              const appState = restoreAppState(
+                data.appState,
+                excalidrawAPI.getAppState(),
+              );
+              LocalCanvasStorage.bindLoaded(
+                metadata.id,
+                metadata.revision,
+                { ...data, elements, appState },
+                metadata.name,
+              );
+              excalidrawAPI.addFiles(Object.values(data.files || {}));
+              excalidrawAPI.updateScene({
+                elements,
+                appState,
+                captureUpdate: CaptureUpdateAction.NEVER,
+              });
+              excalidrawAPI.history.clear();
+            } finally {
+              LocalCanvasStorage.resumeAutosave(activeLocalCanvasId);
+            }
+          };
+          refresh().catch(() =>
+            excalidrawAPI.setToast({
+              message: "同步失败，已保留当前画布。请重试或导出。",
+            }),
+          );
           return;
         }
 
-        // don't sync if local state is newer or identical to browser state
+        // Preferences and the library can sync across windows. Anonymous drawings cannot.
         if (isBrowserStorageStateNewer(STORAGE_KEYS.VERSION_DATA_STATE)) {
-          const localDataState = importFromLocalStorage();
           const username = importUsernameFromLocalStorage();
           setLangCode(getPreferredLanguage());
-          excalidrawAPI.updateScene({
-            ...localDataState,
-            // a text edit goes on through the sync: its editor takes the
-            // synced text, or closes if the text is gone
-            appState: localDataState.appState && {
-              ...localDataState.appState,
-              editingTextElement:
-                excalidrawAPI.getAppState().editingTextElement,
-            },
-            captureUpdate: CaptureUpdateAction.NEVER,
-          });
           LibraryIndexedDBAdapter.load().then((data) => {
             if (data) {
               excalidrawAPI.updateLibrary({
@@ -794,6 +866,11 @@ const ExcalidrawWrapper = () => {
       }
     };
 
+    const onSaveNotice = (event: Event) =>
+      excalidrawAPI.setToast({
+        message: (event as CustomEvent<{ message: string }>).detail.message,
+      });
+    ownerWindow.addEventListener(LOCAL_CANVAS_SAVE_NOTICE, onSaveNotice);
     window.addEventListener(EVENT.HASHCHANGE, onHashChange, false);
     window.addEventListener(EVENT.UNLOAD, onUnload, false);
     window.addEventListener(EVENT.BLUR, visibilityChange, false);
@@ -801,6 +878,8 @@ const ExcalidrawWrapper = () => {
     document.addEventListener(EVENT.VISIBILITY_CHANGE, visibilityChange, false);
     window.addEventListener(EVENT.FOCUS, visibilityChange, false);
     return () => {
+      mounted = false;
+      ownerWindow.removeEventListener(LOCAL_CANVAS_SAVE_NOTICE, onSaveNotice);
       window.removeEventListener(EVENT.HASHCHANGE, onHashChange, false);
       window.removeEventListener(EVENT.UNLOAD, onUnload, false);
       window.removeEventListener(EVENT.BLUR, visibilityChange, false);
@@ -826,9 +905,10 @@ const ExcalidrawWrapper = () => {
 
       if (
         excalidrawAPI &&
-        LocalData.fileStorage.shouldPreventUnload(
-          excalidrawAPI.getSceneElements(),
-        )
+        (LocalCanvasStorage.hasPending() ||
+          LocalData.fileStorage.shouldPreventUnload(
+            excalidrawAPI.getSceneElements(),
+          ))
       ) {
         if (import.meta.env.VITE_APP_DISABLE_PREVENT_UNLOAD !== "true") {
           preventUnload(event);
@@ -850,51 +930,32 @@ const ExcalidrawWrapper = () => {
     appState: AppState,
     files: BinaryFiles,
   ) => {
-    if (collabAPI?.isCollaborating()) {
-      collabAPI.syncElements(elements);
-    }
-
-    // this check is redundant, but since this is a hot path, it's best
-    // not to evaludate the nested expression every time
-    const activeLocalCanvasId = LocalCanvasStorage.getActiveSessionId();
-    if (!collabAPI?.isCollaborating() && activeLocalCanvasId) {
-      if (!LocalCanvasStorage.isAutosavePaused(activeLocalCanvasId)) {
-        LocalCanvasStorage.queueSave({
-          id: activeLocalCanvasId,
-          data: createLocalCanvasData(elements, appState, files),
-        });
-      }
+    if (!sceneReady.current || appState.isLoading) {
       return;
     }
-
-    if (!LocalData.isSavePaused()) {
-      LocalData.save(elements, appState, files, () => {
-        if (excalidrawAPI) {
-          let didChange = false;
-
-          const elements = excalidrawAPI
-            .getSceneElementsIncludingDeleted()
-            .map((element) => {
-              if (
-                LocalData.fileStorage.shouldUpdateImageElementStatus(element)
-              ) {
-                const newElement = newElementWith(element, { status: "saved" });
-                if (newElement !== element) {
-                  didChange = true;
-                }
-                return newElement;
-              }
-              return element;
-            });
-
-          if (didChange) {
-            excalidrawAPI.updateScene({
-              elements,
-              captureUpdate: CaptureUpdateAction.NEVER,
-            });
-          }
-        }
-      });
+    if (collabAPI?.isCollaborating()) {
+      collabAPI.syncElements(elements);
+      return;
+    }
+    if (
+      LocalCanvasStorage.isExternalScene() ||
+      LocalCanvasStorage.isAutosavePaused()
+    ) {
+      return;
+    }
+    const activeLocalCanvasId = LocalCanvasStorage.getActiveSessionId();
+    const data = createLocalCanvasData(elements, appState, files);
+    if (activeLocalCanvasId) {
+      if (initialRenderFor.current === activeLocalCanvasId) {
+        // Excalidraw performs its own restore after the initialData promise.
+        // Its first ready render can repair indices or mark invisible elements.
+        initialRenderFor.current = null;
+        LocalCanvasStorage.rememberRendered(activeLocalCanvasId, data);
+        return;
+      }
+      LocalCanvasStorage.queueSave({ id: activeLocalCanvasId, data });
+    } else {
+      LocalCanvasStorage.saveAnonymous(data);
     }
 
     // Render the debug scene if the debug canvas is available
@@ -1092,6 +1153,7 @@ const ExcalidrawWrapper = () => {
 
   return (
     <div
+      ref={wrapper}
       style={{ height: "100%" }}
       className={clsx("excalidraw-app", {
         "is-collaborating": isCollaborating,
@@ -1253,6 +1315,16 @@ const ExcalidrawWrapper = () => {
         />
 
         <AppSidebar
+          onLocalCopySaved={async () => {
+            if (
+              collabAPI?.isCollaborating() &&
+              !(await collabAPI.stopCollaboration(false))
+            ) {
+              return false;
+            }
+            LocalCanvasStorage.finishExternalSave();
+            return true;
+          }}
           excalidrawAPI={excalidrawAPI}
           isCollaborating={isCollaborating}
         />
