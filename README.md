@@ -39,7 +39,7 @@ docker compose -f docker-compose.hub.yml pull
 docker compose -f docker-compose.hub.yml up -d
 ```
 
-Open `http://localhost:3000`. Use `新建` for a blank local canvas, `保存` to persist the active canvas, `另存为` to duplicate it, and the canvas list rows to switch. Dialogs are custom app dialogs; blank-area clicks do not close them, and `Esc` closes them.
+Open `http://localhost:3000`. Use `新建` for a blank local canvas, `保存` to persist the active canvas, `另存为` to duplicate it, and the canvas list rows to switch. In the current source build, pressing `Esc` or clicking the backdrop cancels the local canvas dialog.
 
 Stop without deleting local-store data:
 

@@ -32,6 +32,8 @@ yarn test:typecheck
 
 Merging preserves the published maintenance branch history. Verify that `git merge-base --is-ancestor upstream/master HEAD` succeeds after syncing.
 
+For changes to startup, saving, image loading or room lifecycle, run the [multi-canvas browser acceptance](VERIFICATION.md#multi-canvas-acceptance) on fresh and upgraded profiles. It checks what each window or collaborator can reopen after the others have edited or left.
+
 ## Conflict Expectations
 
 Keep conflicts concentrated in these owned integration surfaces:

@@ -10,6 +10,8 @@
 4. 即时撤销和「最近删除」共用恢复操作。恢复同一标识、最后确认的名称、正文及所有可用图片，以新版本重新列入目录。重复撤销、或两窗口同时恢复只得到一个活动原件。恢复不覆盖已有副本，也不抢占其他窗口的当前选择。重载后「最近删除」仍可用。
 5. V1 保留已删除画布至用户主动处理，本版不设定期自动清理，也不增加永久删除入口。容量不足时告知可用的保存及导出结果。跨窗口恢复产生的独立草稿随本地画布正常管理。
 
+旧画布有时只剩目录记录。仍可删除和撤销该条目，保留原标识及缺失正文的提示。删除当前画布后，若剩余条目均无正文，窗口进入空白草稿并保留撤销入口。两种情形见[删除与撤销回归测试](../excalidraw-app/tests/LocalCanvases.test.tsx)。
+
 ## 验收与工程边界
 
 在 `excalidraw-app/data/localCanvasStorage.ts` 维护删除状态和条件写入；`excalidraw-app/components/LocalCanvases.tsx` 呈现删除与恢复，入口和焦点遵循[列表规格](SPEC-canvas-library.md)。执行 `npx --yes yarn@1.22.22 test:local-storage` 与 `npx --yes yarn@1.22.22 test:app excalidraw-app/tests/LocalCanvases.test.tsx --watch=false`。Vitest 覆盖事务失败、竞争恢复及取消。真实双窗口验收删除发生在自动保存前、提交中和冲突副本写失败时；加入共享图片及同名不同标识的对照画布。重开验证已删除原件只能经恢复出现，活动画布、恢复副本和图片字节相符，提交失败时仍可编辑。

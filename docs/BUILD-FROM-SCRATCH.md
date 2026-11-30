@@ -196,7 +196,7 @@ docker compose \
 7. 创建分享链接后可以重新打开。
 8. 两个浏览器标签进入同一个协作房间，可以互相看到更新。
 
-如果浏览器仍显示旧英文按钮，清理 `http://服务器地址:3000` 的站点数据、PWA cache 或 service worker，然后重新打开。
+如果仍显示旧英文按钮，先用临时浏览器配置打开同一地址，确认服务器提供的是新版。原浏览器里可在开发者工具的「应用」中注销该站点的 Service Worker，删除「缓存存储」中的应用缓存，再刷新。保留 IndexedDB 和本地存储，里面有本地画布及其恢复信息。
 
 ## 停止、重启和删除数据
 
@@ -264,5 +264,5 @@ docker compose -f docker-compose.local.yml -f docker-compose.server.override.yml
 | 页面打开但分享/协作失败 | 前端 build 时仍写入 `localhost` | 把 Vite 构建参数改成服务器 IP/域名后重新 build。 |
 | local-store CORS 报错 | `LOCAL_STORE_ALLOWED_ORIGINS` 不包含前端地址 | 在 override 里设置正确 origin。 |
 | 协作 WebSocket 失败 | `CORS_ORIGIN` 或反向代理 WebSocket 配置错误 | 设置 room 的 `CORS_ORIGIN`，代理 `/socket.io/` 并开启 upgrade。 |
-| 按钮仍是英文 | 浏览器缓存了旧 PWA/service worker | 清理站点数据或换干净浏览器 profile。 |
+| 按钮仍是英文 | 浏览器可能仍在使用旧应用缓存 | 按[浏览器冒烟检查](#浏览器冒烟检查)核对版本并刷新缓存。 |
 | 数据重启后丢失 | 执行过 `down -v` 或 volume 名不一致 | 不要用 `down -v`；检查并备份 `local-store-data` volume。 |
