@@ -6,6 +6,16 @@ This path runs the self-hosted stack from prebuilt Docker Hub images. It does no
 
 The default tag is `official-4ce70b8-selfhosted-hubproxy3`.
 
+The multi-canvas recovery update uses `official-a0d99e719-selfhosted-ba20aff9d` for all three images. To select it, set the tag before pulling and starting the stack:
+
+```bash
+export EXCALIDRAW_IMAGE_TAG=official-a0d99e719-selfhosted-ba20aff9d
+docker compose -f docker-compose.hub.yml pull
+docker compose -f docker-compose.hub.yml up -d
+```
+
+For later starts, record the same `EXCALIDRAW_IMAGE_TAG` in the stack's `.env` file.
+
 | Service | Image |
 | --- | --- |
 | `app` | `xfs1010/excalidraw-local-app:official-4ce70b8-selfhosted-hubproxy3` |
