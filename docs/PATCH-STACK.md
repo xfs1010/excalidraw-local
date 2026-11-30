@@ -17,6 +17,11 @@ This project keeps local behavior as small, reviewable patches above official Ex
 5. Local Docker Compose path for the app, local-store, official room server, and persistent `local-store-data` volume.
 6. Cross-tab local-canvas version signaling, delete tombstones, and stale-save rejection for active local canvases.
 
+The sidebar uses the canvas selected in its own tab. Reapplying the same stored
+snapshot does not publish a new revision. The shared `withInternalFallback`
+component tracks mounted host overrides per editor so a default sidebar cannot
+cover the local-canvas tab when the phone layout mounts in a different order.
+
 ## Patch Files
 
 - `services/local-store/server.mjs`

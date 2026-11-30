@@ -1,9 +1,27 @@
 import React from "react";
 
 import { Excalidraw, MainMenu } from "../../index";
-import { render, queryAllByTestId } from "../../tests/test-utils";
+import { fireEvent, render, queryAllByTestId } from "../../tests/test-utils";
 
 describe("Test internal component fallback rendering", () => {
+  it("replaces the fallback when the host component mounts later", async () => {
+    const Host = () => {
+      const [custom, setCustom] = React.useState(false);
+      return (
+        <>
+          <button onClick={() => setCustom(!custom)}>Toggle custom menu</button>
+          <Excalidraw>{custom && <MainMenu>Custom</MainMenu>}</Excalidraw>
+        </>
+      );
+    };
+    const { container, getByText } = await render(<Host />);
+    const toggle = getByText("Toggle custom menu");
+    fireEvent.click(toggle);
+    expect(queryAllByTestId(container, "main-menu-trigger")).toHaveLength(1);
+    fireEvent.click(toggle);
+    expect(queryAllByTestId(container, "main-menu-trigger")).toHaveLength(1);
+  });
+
   it("should render only one menu per excalidraw instance (custom menu first scenario)", async () => {
     const { container } = await render(
       <div>
