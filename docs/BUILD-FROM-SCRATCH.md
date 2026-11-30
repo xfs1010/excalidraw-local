@@ -61,7 +61,7 @@ sudo mkdir -p /opt/excalidraw-local-stack
 sudo chown "$USER":"$USER" /opt/excalidraw-local-stack
 cd /opt/excalidraw-local-stack
 
-git clone -b local/self-hosted <你的 excalidraw-local fork 地址> excalidraw-local
+git clone -b main <你的 excalidraw-local fork 地址> excalidraw-local
 git clone https://github.com/excalidraw/excalidraw-room.git excalidraw-room
 ```
 

@@ -6,7 +6,7 @@ This project keeps local behavior as small, reviewable patches above official Ex
 
 - Upstream repository: `https://github.com/excalidraw/excalidraw.git`
 - Baseline commit: `a0d99e7191a5a0c6c08268c7a3742a36bb5c0fe6`
-- Working branch: `local/self-hosted`
+- Working branch: `main`
 
 ## Accepted Local Patches
 

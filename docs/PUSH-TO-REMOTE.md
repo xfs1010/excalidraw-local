@@ -101,14 +101,14 @@ git add .
 git commit -m "Support local self-hosted Excalidraw stack" \
   -m "Adds the anonymous local-store backend, browser local-canvas storage, Chinese local-canvas controls, custom dialogs, and the Docker Compose local stack.\n\nConfidence: medium\nScope-risk: moderate\nTested: focused local patch tests, focused UI tests, typecheck, Compose build/recreate before final Esc handler change\nNot-tested: full test:code was intentionally not rerun to completion after the final small Esc handler change"
 
-git push -u origin local/self-hosted
+git push -u origin main
 ```
 
 如果还没有远端 fork：
 
 ```bash
 git remote add origin <你的 excalidraw-local fork 地址>
-git push -u origin local/self-hosted
+git push -u origin main
 ```
 
 如果当前 `origin` 不对：
@@ -116,7 +116,7 @@ git push -u origin local/self-hosted
 ```bash
 git remote -v
 git remote set-url origin <你的 excalidraw-local fork 地址>
-git push -u origin local/self-hosted
+git push -u origin main
 ```
 
 ## `excalidraw-room` 要不要推送
@@ -142,7 +142,7 @@ room:
 mkdir -p /opt/excalidraw-local-stack
 cd /opt/excalidraw-local-stack
 
-git clone -b local/self-hosted <你的 excalidraw-local fork 地址> excalidraw-local
+git clone -b main <你的 excalidraw-local fork 地址> excalidraw-local
 git clone https://github.com/excalidraw/excalidraw-room.git excalidraw-room
 ```
 

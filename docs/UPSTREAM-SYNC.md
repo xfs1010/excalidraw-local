@@ -11,19 +11,17 @@ This repository is maintained as a small local patch stack on top of the officia
 
 ## Branches
 
-- `master`: official upstream baseline.
-- `local/self-hosted`: local self-hosted and multi-canvas patch stack.
+- `main`: the fork's self-hosted and multi-canvas patch stack, tracked as `origin/main`.
+- `upstream/master`: the official baseline used for sync.
 
 ## Sync Routine
 
 ```powershell
-git fetch origin
-git fetch upstream master
-git checkout master
-git merge --ff-only upstream/master
-git checkout local/self-hosted
-git merge --ff-only origin/local/self-hosted
-git merge master
+git fetch --prune origin
+git fetch upstream
+git switch main
+git merge --ff-only origin/main
+git merge upstream/master
 yarn install --frozen-lockfile
 yarn test:local-patches
 yarn test:app excalidraw-app/tests/LocalCanvases.test.tsx --watch=false

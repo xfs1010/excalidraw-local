@@ -59,7 +59,7 @@ The published images are currently built for `linux/amd64`.
 mkdir -p /opt/excalidraw-local-stack
 cd /opt/excalidraw-local-stack
 
-git clone -b local/self-hosted https://github.com/xfs1010/excalidraw-local.git
+git clone https://github.com/xfs1010/excalidraw-local.git
 cd excalidraw-local
 
 docker compose -f docker-compose.hub.yml pull
